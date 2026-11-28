@@ -57,6 +57,6 @@ public class AdminBootstrapService implements ApplicationRunner {
 
         User admin = User.createAdmin(normalizedEmail, passwordEncoder.encode(adminPassword));
         userRepository.save(admin);
-        log.info("Admin user bootstrapped for email: {}", normalizedEmail);
+        log.info("Admin user bootstrapped successfully");
     }
 }

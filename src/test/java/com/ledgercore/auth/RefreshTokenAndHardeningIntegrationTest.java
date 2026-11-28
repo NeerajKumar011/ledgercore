@@ -72,6 +72,9 @@ class RefreshTokenAndHardeningIntegrationTest {
     @Autowired
     private Clock clock;
 
+    @Autowired
+    private AuthService authService;
+
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
@@ -242,6 +245,46 @@ class RefreshTokenAndHardeningIntegrationTest {
 
         assertThat(successes.get()).isEqualTo(1);
         assertThat(failures.get()).isEqualTo(9);
+    }
+
+    @Test
+    @DisplayName("Refresh tokens: atomic rotation failure right after CAS rolls back transaction, leaving token usable")
+    void refreshRotation_atomicTransactionRollsBackOnPostCasFailure() {
+        AuthTestHelper.TestUser user = authHelper.createCustomer("atomic-cas-rollback-user");
+        AuthResponse loginRes = authService.login(new LoginRequest(user.email(), user.rawPassword()));
+        String originalRefreshToken = loginRes.refreshToken();
+
+        // 1. Inject failure right after CAS markUsedIfValid
+        authService.setPostCasHook(() -> {
+            throw new RuntimeException("Simulated failure right after CAS markUsed");
+        });
+
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () ->
+                    authService.refresh(new RefreshTokenRequest(originalRefreshToken))
+            );
+        } finally {
+            // Clear hook
+            authService.setPostCasHook(null);
+        }
+
+        // 2. Assert old token was NOT permanently marked as used or revoked
+        String tokenHash = RefreshTokenGenerator.hashToken(originalRefreshToken);
+        RefreshToken tokenInDb = refreshTokenRepository.findByTokenHash(tokenHash).orElseThrow();
+        assertThat(tokenInDb.getUsedAt()).isNull();
+        assertThat(tokenInDb.getRevokedAt()).isNull();
+
+        // 3. Retry refresh without failure: must succeed and issue new tokens!
+        AuthResponse retryRes = authService.refresh(new RefreshTokenRequest(originalRefreshToken));
+        assertThat(retryRes).isNotNull();
+        assertThat(retryRes.accessToken()).isNotBlank();
+        assertThat(retryRes.refreshToken()).isNotBlank();
+        assertThat(retryRes.refreshToken()).isNotEqualTo(originalRefreshToken);
+
+        // Now tokenInDb is used and replaced
+        RefreshToken usedTokenInDb = refreshTokenRepository.findByTokenHash(tokenHash).orElseThrow();
+        assertThat(usedTokenInDb.getUsedAt()).isNotNull();
+        assertThat(usedTokenInDb.getReplacedBy()).isNotNull();
     }
 
     @Test
@@ -492,6 +535,162 @@ class RefreshTokenAndHardeningIntegrationTest {
         // Eviction test: old entries are purged
         rateLimitingFilter.evictExpired(nowSec);
         assertThat(rateLimitingFilter.getTrackedEntriesCount()).isLessThanOrEqualTo(RateLimitingFilter.MAX_TRACKED_ENTRIES);
+    }
+
+    @Test
+    @DisplayName("Rate limiter: percent-encoded URL (/auth/log%69n) is normalized and rate-limited with 429")
+    void rateLimiting_urlEncodingProtection_log69nReturns429() throws Exception {
+        rateLimitingFilter.clear();
+        rateLimitingFilter.setLoginLimit(2);
+
+        LoginRequest req = new LoginRequest("nonexistent@example.com", "Password123!");
+        String body = mapper.writeValueAsString(req);
+
+        // 2 requests pass to auth layer (401)
+        SimpleResponse res1 = post("/api/v1/auth/log%69n", body, null);
+        assertThat(res1.status()).isEqualTo(401);
+        SimpleResponse res2 = post("/api/v1/auth/log%69n", body, null);
+        assertThat(res2.status()).isEqualTo(401);
+
+        // 3rd request is blocked with 429 by normalized path matching
+        SimpleResponse res3 = post("/api/v1/auth/log%69n", body, null);
+        assertThat(res3.status()).isEqualTo(429);
+        assertThat(res3.header("Retry-After")).isNotNull();
+
+        rateLimitingFilter.clear();
+    }
+
+    @Test
+    @DisplayName("Rate limiter: path variants (encoded, trailing slash, semicolon, double slash) are rate limited or rejected, never unmetered")
+    void rateLimiting_pathVariants_urlEncoded_trailingSlash_semicolon_doubleSlash() throws Exception {
+        LoginRequest req = new LoginRequest("nonexistent@example.com", "Password123!");
+        String body = mapper.writeValueAsString(req);
+
+        String[] variants = new String[] {
+                "/api/v1/auth/log%69n",
+                "/api/v1/auth/login/",
+                "/api/v1/auth/login;jsessionid=test123",
+                "/api/v1//auth/login"
+        };
+
+        for (String variant : variants) {
+            rateLimitingFilter.clear();
+            rateLimitingFilter.setLoginLimit(2);
+
+            for (int i = 0; i < 2; i++) {
+                post(variant, body, null);
+            }
+
+            // Exceeding request must either be rate limited (429) or rejected before reaching controller (e.g. 400 Bad Request or 404)
+            // None may reach login unmetered (cannot return 401 on the 3rd attempt)
+            SimpleResponse exceeding = post(variant, body, null);
+            assertThat(exceeding.status())
+                    .as("Variant %s must be rate limited (429) or rejected (< 401 / > 401)", variant)
+                    .isIn(429, 400, 404);
+            assertThat(exceeding.status())
+                    .as("Variant %s must never reach login unmetered", variant)
+                    .isNotEqualTo(401);
+        }
+
+        rateLimitingFilter.clear();
+    }
+
+    @Test
+    @DisplayName("Rate limiter IPv6: two addresses in same /64 share a bucket; different /64s do not")
+    void rateLimiting_ipv6Subnet64PrefixKeying() throws Exception {
+        rateLimitingFilter.clear();
+        rateLimitingFilter.setLoginLimit(2);
+
+        // Subnet A: 2001:db8:85a3:8d3::/64
+        String ip1 = "2001:db8:85a3:8d3::1";
+        String ip2SameSubnet = "2001:db8:85a3:8d3:ffff:ffff:ffff:ffff";
+        // Subnet B: 2001:db8:85a3:8d4::/64
+        String ip3DifferentSubnet = "2001:db8:85a3:8d4::1";
+        // IPv4: full address
+        String ipv4 = "192.168.1.1";
+
+        // 2 requests from ip1 consume the bucket for Subnet A
+        for (int i = 0; i < 2; i++) {
+            org.springframework.mock.web.MockHttpServletRequest req = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/auth/login");
+            req.setRemoteAddr(ip1);
+            org.springframework.mock.web.MockHttpServletResponse res = new org.springframework.mock.web.MockHttpServletResponse();
+            rateLimitingFilter.doFilter(req, res, new org.springframework.mock.web.MockFilterChain());
+            assertThat(res.getStatus()).isEqualTo(200);
+        }
+
+        // ip2 in SAME /64 is blocked with 429
+        org.springframework.mock.web.MockHttpServletRequest reqSameSubnet = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/auth/login");
+        reqSameSubnet.setRemoteAddr(ip2SameSubnet);
+        org.springframework.mock.web.MockHttpServletResponse resSameSubnet = new org.springframework.mock.web.MockHttpServletResponse();
+        rateLimitingFilter.doFilter(reqSameSubnet, resSameSubnet, new org.springframework.mock.web.MockFilterChain());
+        assertThat(resSameSubnet.getStatus()).isEqualTo(429);
+
+        // ip3 in DIFFERENT /64 passes (isolated bucket)
+        org.springframework.mock.web.MockHttpServletRequest reqDifferentSubnet = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/auth/login");
+        reqDifferentSubnet.setRemoteAddr(ip3DifferentSubnet);
+        org.springframework.mock.web.MockHttpServletResponse resDifferentSubnet = new org.springframework.mock.web.MockHttpServletResponse();
+        rateLimitingFilter.doFilter(reqDifferentSubnet, resDifferentSubnet, new org.springframework.mock.web.MockFilterChain());
+        assertThat(resDifferentSubnet.getStatus()).isEqualTo(200);
+
+        // IPv4 address passes in its own bucket
+        org.springframework.mock.web.MockHttpServletRequest reqIpv4 = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/auth/login");
+        reqIpv4.setRemoteAddr(ipv4);
+        org.springframework.mock.web.MockHttpServletResponse resIpv4 = new org.springframework.mock.web.MockHttpServletResponse();
+        rateLimitingFilter.doFilter(reqIpv4, resIpv4, new org.springframework.mock.web.MockFilterChain());
+        assertThat(resIpv4.getStatus()).isEqualTo(200);
+
+        rateLimitingFilter.clear();
+    }
+
+    @Test
+    @DisplayName("Rate limiter: table size is strictly bounded at max entries and oldest window start is evicted")
+    void rateLimiting_oldestWindowEvictionAndMemoryBound() throws Exception {
+        rateLimitingFilter.clear();
+        rateLimitingFilter.setMaxTrackedEntries(3);
+
+        long nowSec = clock.instant().getEpochSecond();
+
+        // Manually place 3 UNEXPIRED entries (within 60s) with distinct window start times
+        rateLimitingFilter.putWindow("/api/v1/auth/login:10.0.0.1", new RateLimitingFilter.Window(nowSec - 30, 1)); // oldest
+        rateLimitingFilter.putWindow("/api/v1/auth/login:10.0.0.2", new RateLimitingFilter.Window(nowSec - 20, 1));
+        rateLimitingFilter.putWindow("/api/v1/auth/login:10.0.0.3", new RateLimitingFilter.Window(nowSec - 10, 1));
+
+        assertThat(rateLimitingFilter.getTrackedEntriesCount()).isEqualTo(3);
+
+        // Request from 4th IP triggers evictOldest()
+        org.springframework.mock.web.MockHttpServletRequest req = new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/auth/login");
+        req.setRemoteAddr("10.0.0.4");
+        org.springframework.mock.web.MockHttpServletResponse res = new org.springframework.mock.web.MockHttpServletResponse();
+        rateLimitingFilter.doFilter(req, res, new org.springframework.mock.web.MockFilterChain());
+
+        // Size is bounded at 3
+        assertThat(rateLimitingFilter.getTrackedEntriesCount()).isLessThanOrEqualTo(3);
+
+        // The oldest entry (10.0.0.1 with windowStart 100) must have been evicted
+        assertThat(rateLimitingFilter.getWindow("/api/v1/auth/login:10.0.0.1")).isNull();
+        // Newer entries remain
+        assertThat(rateLimitingFilter.getWindow("/api/v1/auth/login:10.0.0.2")).isNotNull();
+        assertThat(rateLimitingFilter.getWindow("/api/v1/auth/login:10.0.0.3")).isNotNull();
+        assertThat(rateLimitingFilter.getWindow("/api/v1/auth/login:10.0.0.4")).isNotNull();
+
+        rateLimitingFilter.clear();
+    }
+
+    @Test
+    @DisplayName("Registration: duplicate email returns 409 Conflict without leaking email in message")
+    void duplicateEmail_doesNotLeakEmailInExceptionOrResponse() throws Exception {
+        String sensitiveEmail = "sensitive-user-" + UUID.randomUUID() + "@example.com";
+        RegisterRequest req = new RegisterRequest(sensitiveEmail, "P@ssword123456");
+
+        SimpleResponse res1 = post("/api/v1/auth/register", mapper.writeValueAsString(req), null);
+        assertThat(res1.status()).isEqualTo(201);
+
+        SimpleResponse res2 = post("/api/v1/auth/register", mapper.writeValueAsString(req), null);
+        assertThat(res2.status()).isEqualTo(409);
+        JsonNode problem = res2.json(mapper);
+        assertThat(problem.get("title").asText()).isEqualTo("Conflict");
+        assertThat(problem.get("detail").asText()).isEqualTo("Email already registered");
+        assertThat(problem.get("detail").asText()).doesNotContain(sensitiveEmail);
     }
 
     // =========================================================================

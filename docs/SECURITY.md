@@ -42,6 +42,9 @@ This document outlines the security architecture, threat model, and protective c
 - **Single Session Logout**: `POST /api/v1/auth/logout` revokes the token's entire family, invalidating future refreshes without terminating sessions on other devices.
 - **All Sessions Logout**: `POST /api/v1/auth/logout-all` revokes all refresh tokens belonging to the user and increments `token_version`, immediately invalidating all active access tokens.
 
+#### Lost Response vs. Theft Detection Trade-off
+When a client submits a refresh request, the server executes CAS (mark used), new token creation, and `setReplacedBy` in one atomic transaction. If the network drops the HTTP response before reaching the client, the client only holds the old token. When the client retries `POST /api/v1/auth/refresh` with that old token, the server sees `used_at IS NOT NULL` and interprets this as a token reuse/theft event, immediately revoking the entire token family. We deliberately accept this trade-off: in the presence of an ambiguous event between an in-flight retry from a dropped connection and a concurrent replay by an adversary who stole the old token, our design strictly prioritizes zero-tolerance theft protection over seamless retry recovery. Failing closed forces the user to re-authenticate with primary credentials rather than allowing an adversary to maintain persistence.
+
 #### Refresh Token State Lifecycle
 
 ```mermaid
@@ -95,6 +98,47 @@ The filter chain executes defensive filters in strict priority order before any 
    - Tracks requests per remote IP address (`request.getRemoteAddr()`).
    - Limits: 10/min for `/auth/login`, 5/min for `/auth/register`, 20/min for `/auth/refresh`.
    - Bounded memory (`MAX_TRACKED_ENTRIES = 10_000`) with automatic expiration cleanup.
+
+---
+
+## 2. Event Payload Security & Broker Access Control
+
+With the introduction of the Transactional Outbox and Kafka event publishing (Phase 5, Step A), domain events are broadcast outside the transactional boundary.
+
+### 2.1 Information Exposure vs. Concealment
+
+Event payloads published to `ledgercore.transfers.v1` are designed following the principle of minimal necessary disclosure:
+
+- **Strictly Exposed Fields:**
+  - `eventId`: UUIDv4 message identifier.
+  - `schemaVersion`: Numeric protocol version.
+  - `eventType`: Domain event classification name (`TransferCompleted`).
+  - `occurredAt`: UTC ISO-8601 timestamp.
+  - `transferId`: Business identifier of the completed transfer.
+  - `kind`: `TRANSFER` or `DEPOSIT`.
+  - `fromAccountId`: Source account UUID (null for deposits).
+  - `toAccountId`: Destination account UUID.
+  - `amountMinor`: Transaction value in minor units (integer cents).
+  - `currency`: ISO-4217 code.
+- **Strictly Omitted Fields (Zero PII & Credentials):**
+  - **No User Identity:** No customer email addresses, full names, addresses, or phone numbers.
+  - **No Authentication Material:** No password hashes, refresh token hashes, JWT strings, or API keys.
+  - **No Network Metadata:** No client IP addresses, user-agent strings, or internal hostnames.
+  - **No Client Keys:** Raw client idempotency keys are never leaked to Kafka.
+  - **No Database Metadata:** No database sequence numbers, internal table IDs, or connection pool info.
+
+### 2.2 Kafka Broker Access Control & ACL Recommendations
+
+For production deployments:
+1. **mTLS Authentication:** All Kafka clients (producers and consumers) should authenticate using mutual TLS with client certificates signed by an internal PKI.
+2. **Strict Topic ACLs:**
+   - **Producer (`ledgercore-service`):** Granted `WRITE` and `DESCRIBE` permissions on topic `ledgercore.transfers.v1` and transactional ID prefix `ledgercore-tx-*`.
+   - **Downstream Consumers:** Granted `READ` and `DESCRIBE` permissions on topic `ledgercore.transfers.v1` and specific consumer group prefixes (e.g., `notifications-service-*`, `analytics-service-*`). Denied `WRITE` access.
+3. **Encryption at Rest & In Transit:**
+   - Broker-to-broker and client-to-broker traffic must enforce TLS 1.3 (`ssl.protocol=TLSv1.3`).
+   - Broker log segments should reside on encrypted volumes (LUKS / dm-crypt or cloud provider KMS-managed storage).
+4. **Log Compaction and Data Retention:**
+   - `ledgercore.transfers.v1` uses standard deletion cleanup (`cleanup.policy=delete`) with a bounded retention period (e.g., 7 days) to limit historical data exposure on broker disks.
    - Throttled requests receive `429 Too Many Requests` with a standard `Retry-After` header.
 
 ---

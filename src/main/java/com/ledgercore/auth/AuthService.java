@@ -45,6 +45,7 @@ public class AuthService {
     private final Clock clock;
     private final Duration refreshTokenTtl;
     private final String dummyHash;
+    private volatile Runnable postCasHook;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.ledgercore.audit.AuditService auditService;
@@ -95,13 +96,13 @@ public class AuthService {
         try {
             saved = transactionTemplate.execute(status -> {
                 if (userRepository.findByEmailIgnoreCase(normalizedEmail).isPresent()) {
-                    throw new EmailAlreadyExistsException("Email already registered: " + normalizedEmail);
+                    throw new EmailAlreadyExistsException("Email already registered");
                 }
                 User user = User.createCustomer(normalizedEmail, passwordHash);
                 try {
                     return userRepository.saveAndFlush(user);
                 } catch (DataIntegrityViolationException ex) {
-                    throw new EmailAlreadyExistsException("Email already registered: " + normalizedEmail);
+                    throw new EmailAlreadyExistsException("Email already registered");
                 }
             });
         } catch (EmailAlreadyExistsException e) {
@@ -223,50 +224,59 @@ public class AuthService {
         }
     }
 
+    public void setPostCasHook(Runnable postCasHook) {
+        this.postCasHook = postCasHook;
+    }
+
     public AuthResponse refresh(RefreshTokenRequest request) {
         Instant now = clock.instant();
         String tokenHash = RefreshTokenGenerator.hashToken(request.refreshToken());
 
-        // 1. Atomic update in its own transaction: marks used if valid
-        int updated = transactionTemplate.execute(status ->
-                refreshTokenRepository.markUsedIfValid(tokenHash, now)
-        );
+        // CAS (mark used), new token insert, and setReplacedBy in ONE single transaction
+        AuthResponse response = transactionTemplate.execute(status -> {
+            int updated = refreshTokenRepository.markUsedIfValid(tokenHash, now);
+            if (updated != 1) {
+                return null;
+            }
 
-        if (updated == 1) {
-            AuthResponse response = transactionTemplate.execute(status -> {
-                RefreshToken oldToken = refreshTokenRepository.findByTokenHash(tokenHash)
-                        .orElseThrow(() -> new BadCredentialsException("Invalid or revoked refresh token"));
+            if (postCasHook != null) {
+                postCasHook.run();
+            }
 
-                User user = userRepository.findById(oldToken.getUserId())
-                        .orElseThrow(() -> new BadCredentialsException("Invalid or revoked refresh token"));
+            RefreshToken oldToken = refreshTokenRepository.findByTokenHash(tokenHash)
+                    .orElseThrow(() -> new BadCredentialsException("Invalid or revoked refresh token"));
 
-                if (!user.isEnabled()) {
-                    throw new BadCredentialsException("Invalid or revoked refresh token");
-                }
+            User user = userRepository.findById(oldToken.getUserId())
+                    .orElseThrow(() -> new BadCredentialsException("Invalid or revoked refresh token"));
 
-                // Issue new tokens in same family
-                String newRawRefreshToken = RefreshTokenGenerator.generateRawToken();
-                String newHash = RefreshTokenGenerator.hashToken(newRawRefreshToken);
-                UUID newId = UUID.randomUUID();
-                Instant expiresAt = now.plus(refreshTokenTtl);
+            if (!user.isEnabled()) {
+                throw new BadCredentialsException("Invalid or revoked refresh token");
+            }
 
-                RefreshToken newToken = new RefreshToken(
-                        newId,
-                        user.getId(),
-                        oldToken.getFamilyId(),
-                        newHash,
-                        now,
-                        expiresAt
-                );
-                refreshTokenRepository.save(newToken);
-                refreshTokenRepository.setReplacedBy(oldToken.getId(), newId);
+            // Issue new tokens in same family
+            String newRawRefreshToken = RefreshTokenGenerator.generateRawToken();
+            String newHash = RefreshTokenGenerator.hashToken(newRawRefreshToken);
+            UUID newId = UUID.randomUUID();
+            Instant expiresAt = now.plus(refreshTokenTtl);
 
-                // Use CURRENT role and token_version from database
-                String accessToken = jwtService.generateToken(user.getId(), user.getRole().name(), user.getTokenVersion());
+            RefreshToken newToken = new RefreshToken(
+                    newId,
+                    user.getId(),
+                    oldToken.getFamilyId(),
+                    newHash,
+                    now,
+                    expiresAt
+            );
+            refreshTokenRepository.save(newToken);
+            refreshTokenRepository.setReplacedBy(oldToken.getId(), newId);
 
-                return AuthResponse.of(accessToken, jwtService.getTokenExpiration().toSeconds(), newRawRefreshToken, refreshTokenTtl.toSeconds());
-            });
+            // Use CURRENT role and token_version from database
+            String accessToken = jwtService.generateToken(user.getId(), user.getRole().name(), user.getTokenVersion());
 
+            return AuthResponse.of(accessToken, jwtService.getTokenExpiration().toSeconds(), newRawRefreshToken, refreshTokenTtl.toSeconds());
+        });
+
+        if (response != null) {
             if (auditService != null) {
                 RefreshToken token = refreshTokenRepository.findByTokenHash(tokenHash).orElse(null);
                 UUID familyId = (token != null) ? token.getFamilyId() : null;
@@ -276,30 +286,29 @@ public class AuthService {
                         "REFRESH_TOKEN", familyId != null ? familyId.toString() : null, null
                 );
             }
-
             return response;
-        } else {
-            // If token exists and was already used or revoked: reuse detected -> revoke family
-            // Must be committed in a separate transaction so that throwing BadCredentialsException does not roll it back
-            transactionTemplate.executeWithoutResult(status -> {
-                Optional<RefreshToken> existing = refreshTokenRepository.findByTokenHash(tokenHash);
-                if (existing.isPresent()) {
-                    RefreshToken token = existing.get();
-                    if (token.getUsedAt() != null || token.getRevokedAt() != null) {
-                        refreshTokenRepository.revokeFamily(token.getFamilyId(), now);
-                        if (auditService != null) {
-                            auditService.recordAuth(
-                                    "REFRESH_REUSE_DETECTED", "FAILURE",
-                                    token.getUserId(), null,
-                                    "REFRESH_TOKEN", token.getFamilyId().toString(),
-                                    "{\"reason\":\"REUSE_DETECTED\"}"
-                            );
-                        }
+        }
+
+        // Reuse detection: if token exists and was already used or revoked -> revoke family
+        // Must be committed in a separate transaction so that throwing BadCredentialsException does not roll it back
+        transactionTemplate.executeWithoutResult(status -> {
+            Optional<RefreshToken> existing = refreshTokenRepository.findByTokenHash(tokenHash);
+            if (existing.isPresent()) {
+                RefreshToken token = existing.get();
+                if (token.getUsedAt() != null || token.getRevokedAt() != null) {
+                    refreshTokenRepository.revokeFamily(token.getFamilyId(), now);
+                    if (auditService != null) {
+                        auditService.recordAuth(
+                                "REFRESH_REUSE_DETECTED", "FAILURE",
+                                token.getUserId(), null,
+                                "REFRESH_TOKEN", token.getFamilyId().toString(),
+                                "{\"reason\":\"REUSE_DETECTED\"}"
+                        );
                     }
                 }
-            });
-            throw new BadCredentialsException("Invalid or revoked refresh token");
-        }
+            }
+        });
+        throw new BadCredentialsException("Invalid or revoked refresh token");
     }
 
     public void logout(RefreshTokenRequest request) {
