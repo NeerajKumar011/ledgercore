@@ -23,16 +23,16 @@ public class AccountService {
     private final AccountRepository accountRepository;
     private final TransferService   transferService;
     private final EntityManager     entityManager;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.ledgercore.audit.AuditService auditService;
+    private final com.ledgercore.audit.AuditService auditService;
 
     public AccountService(AccountRepository accountRepository,
                           TransferService transferService,
-                          EntityManager entityManager) {
-        this.accountRepository = accountRepository;
-        this.transferService   = transferService;
+                          EntityManager entityManager,
+                          com.ledgercore.audit.AuditService auditService) {
+        this.accountRepository = Objects.requireNonNull(accountRepository, "accountRepository must not be null");
+        this.transferService   = Objects.requireNonNull(transferService, "transferService must not be null");
         this.entityManager     = entityManager;
+        this.auditService      = Objects.requireNonNull(auditService, "auditService must not be null");
     }
 
     /**
@@ -98,28 +98,28 @@ public class AccountService {
         Account account = Account.create(accountNumber, ownerRef, currency, ownerUserId);
         Account saved = accountRepository.saveAndFlush(account);
 
-        if (auditService != null) {
-            auditService.recordAdmin(
-                    "ACCOUNT_OPENED",
-                    "SUCCESS",
-                    ownerUserId,
-                    null,
-                    "ACCOUNT",
-                    saved.getId().toString(),
-                    "{\"currency\":\"" + currency + "\"}"
-            );
-        }
-
+        Account resultAccount = saved;
         if (initialDepositMinor > 0) {
             String depositKey = "OPEN-DEP-" + saved.getId();
             UUID savedId = saved.getId();
             // Detach to ensure no Account entity is held in persistence context prior to TransferService locking
             entityManager.detach(saved);
             deposit(savedId, initialDepositMinor, depositKey);
-            return accountRepository.findById(savedId).orElseThrow();
+            resultAccount = accountRepository.findById(savedId).orElseThrow();
         }
 
-        return saved;
+        // Rule: all row locks first, the audit advisory lock last
+        auditService.recordAdmin(
+                "ACCOUNT_OPENED",
+                "SUCCESS",
+                ownerUserId,
+                null,
+                "ACCOUNT",
+                saved.getId().toString(),
+                "{\"currency\":\"" + currency + "\"}"
+        );
+
+        return resultAccount;
     }
 
     /**
@@ -149,17 +149,15 @@ public class AccountService {
                 currency);
 
         TransferResult result = transferService.executeFunding(command);
-        if (auditService != null) {
-            auditService.recordAdmin(
-                    "DEPOSIT_MADE",
-                    "SUCCESS",
-                    null,
-                    null,
-                    "ACCOUNT",
-                    accountId.toString(),
-                    "{\"amountMinor\":" + amountMinor + ",\"currency\":\"" + currency + "\"}"
-            );
-        }
+        auditService.recordAdmin(
+                "DEPOSIT_MADE",
+                "SUCCESS",
+                null,
+                null,
+                "ACCOUNT",
+                accountId.toString(),
+                "{\"amountMinor\":" + amountMinor + ",\"currency\":\"" + currency + "\"}"
+        );
         return result;
     }
 }

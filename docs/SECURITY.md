@@ -98,6 +98,24 @@ The filter chain executes defensive filters in strict priority order before any 
    - Tracks requests per remote IP address (`request.getRemoteAddr()`).
    - Limits: 10/min for `/auth/login`, 5/min for `/auth/register`, 20/min for `/auth/refresh`.
    - Bounded memory (`MAX_TRACKED_ENTRIES = 10_000`) with automatic expiration cleanup.
+   - **Path Percent-Decoding**: Normalization uses `decodePathPercent(raw)` which safely decodes `%XX` hexadecimal sequences while preserving `+` characters (not converting them to spaces), maintaining strict RFC 3986 path semantics.
+   - **Batch Eviction**: When tracked entries reach capacity, `evictOldest()` selects and removes the oldest 10% of entries in a single pass, avoiding repeated high-frequency single-entry eviction thrashing under high concurrency.
+
+---
+
+## 1.5 Audit Log Cryptographic Hardening (V2 Canonicalization & HMAC Pseudonymization)
+
+- **V2 Length-Prefixed Canonicalization**: To prevent delimiter collision attacks where field values containing delimiter pipes (`|`) could forge canonical strings across field boundaries, LedgerCore implements V2 canonicalization:
+  - Formatted as `v2` followed by `<byte-length>:<value>` for each of the 13 canonical fields.
+  - Length is computed as UTF-8 byte count, guaranteeing unambiguous parsing regardless of content or delimiters.
+- **HMAC Email Pseudonymization**:
+  - Rather than storing raw customer email addresses in audit records, authentication events pseudonymize emails using HMAC-SHA256:
+    $$\text{pseudonym} = \text{hex}(\text{HMAC-SHA256}(\text{normalizedEmail}, \text{AUDIT\_HMAC\_KEY}))[0\dots 15]$$
+  - Formatted strictly with `Locale.ROOT` to prevent Turkish `i` or regional casing variations.
+  - Sourced from `AUDIT_HMAC_KEY`.
+- **`AUDIT_HMAC_KEY` Startup Fail-Fast**:
+  - The application strictly validates at startup that `AUDIT_HMAC_KEY` is set and contains at least 32 bytes (256 bits) of entropy.
+  - If missing or weak, `AuditService` throws `IllegalStateException("AUDIT_HMAC_KEY is required and must be at least 32 bytes")` without logging or printing any key value.
 
 ---
 

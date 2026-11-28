@@ -94,7 +94,10 @@ class TransferServiceUnitTest {
     private static final UUID A = UUID.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
     private static final UUID B = UUID.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
 
-    private final TransferService service = new TransferService(null, null, null);
+    private final TransferService service = new TransferService(
+            null, null, null,
+            org.mockito.Mockito.mock(com.ledgercore.outbox.OutboxEventRepository.class),
+            new com.ledgercore.outbox.TransferEventFactory());
 
     @Test
     @DisplayName("Null command is rejected")

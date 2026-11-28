@@ -25,6 +25,18 @@ Rules:
 3. `details`: Deterministically serialized JSON where all object keys are sorted lexicographically at every nesting level. Null or empty details format as `{}`.
 4. All text fields and hashes use UTF-8 encoding.
 
+### 1.1 Concurrency, Lock Ordering & Advisory Locks
+- **Global Serialization**: Event sequence assignment is strictly serialized under a transactional PostgreSQL advisory lock (`pg_advisory_xact_lock(8492049102941029384L)`), preventing gaps or race conditions across concurrent transactions.
+- **Lock Ordering Invariant**: **"All row locks first, audit advisory lock last."**
+  - In business transactions that lock database rows (such as funding account row locks in deposits) and record administrative audit events (`recordAdmin`), all row locks must be acquired prior to invoking `recordAdmin`.
+  - Reversing this ordering (e.g. taking the advisory lock in `openAccount` and then attempting to lock the funding account row while a concurrent `deposit` holds the row lock and waits for the advisory lock) induces deadlocks.
+  - Calling `recordAdmin` at the end of mutating methods guarantees consistent lock acquisition order.
+
+### 1.2 Dual Propagation & Fail-Open Authentication
+- **`recordAdmin` (Fail-Closed)**: Runs with `PROPAGATION_REQUIRED`. If audit recording fails, the enclosing business transaction immediately rolls back.
+- **`recordAuth` (Fail-Open)**: Runs with `PROPAGATION_REQUIRES_NEW` via explicit `TransactionTemplate`. If an audit failure occurs at commit time (e.g., transient database constraint or disk space error), the exception is trapped, logged at `ERROR` with action and target identifiers (never passwords, emails, or tokens), and returns `null`. This prevents an audit storage glitch from locking users out of authentication or logout operations.
+
+
 ---
 
 ## 2. In-Database Immutability Protections
@@ -113,6 +125,11 @@ Supported query parameters:
 - `to`: ISO-8601 UTC timestamp upper bound.
 - `limit`: Page size (default 50, max 200).
 - `seqAfter`: Cursor for keyset pagination (`seq > seqAfter`).
+
+### 3.4 Bounded Memory Streaming Verification
+- The `AuditService.verifyChain` algorithm processes the cryptographic audit chain in fixed batches of 1,000 events under `REPEATABLE_READ` isolation.
+- To prevent JPA/Hibernate from retaining managed entity objects indefinitely across large audit tables (which would trigger JVM `OutOfMemoryError`), `entityManager.clear()` is called explicitly after each verified batch.
+- This bounds the JPA persistence context heap footprint to $O(1)$ relative to total log length, enabling seamless verification of hundreds of thousands of events within constant heap limits.
 
 ---
 

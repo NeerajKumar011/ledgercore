@@ -83,6 +83,9 @@ class AuthSecurityIntegrationTest {
     private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
 
     @Autowired
+    private com.ledgercore.audit.AuditService auditService;
+
+    @Autowired
     private com.ledgercore.auth.RefreshTokenRepository refreshTokenRepository;
 
     @Autowired
@@ -761,7 +764,7 @@ class AuthSecurityIntegrationTest {
                     }
                 };
 
-        AuthService service = new AuthService(userRepository, refreshTokenRepository, trackingEncoder, jwtService, transactionTemplate);
+        AuthService service = new AuthService(userRepository, refreshTokenRepository, trackingEncoder, jwtService, transactionTemplate, auditService);
 
         String email = "tx-iso-" + UUID.randomUUID() + "@example.com";
         service.register(new RegisterRequest(email, "SuperSecurePassword123!"));

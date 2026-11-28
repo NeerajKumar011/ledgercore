@@ -57,6 +57,9 @@ public class OutboxEvent {
     @Column(name = "last_error", length = 200)
     private String lastError;
 
+    @Column(name = "quarantined_at")
+    private Instant quarantinedAt;
+
     protected OutboxEvent() {
         // JPA
     }
@@ -140,5 +143,13 @@ public class OutboxEvent {
 
     public void setLastError(String lastError) {
         this.lastError = lastError;
+    }
+
+    public Instant getQuarantinedAt() {
+        return quarantinedAt;
+    }
+
+    public void setQuarantinedAt(Instant quarantinedAt) {
+        this.quarantinedAt = quarantinedAt;
     }
 }

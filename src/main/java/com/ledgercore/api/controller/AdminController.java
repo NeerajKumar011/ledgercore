@@ -19,12 +19,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminController {
 
     private final ReconciliationService reconciliationService;
+    private final com.ledgercore.audit.AuditService auditService;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.ledgercore.audit.AuditService auditService;
-
-    public AdminController(ReconciliationService reconciliationService) {
-        this.reconciliationService = reconciliationService;
+    public AdminController(ReconciliationService reconciliationService, com.ledgercore.audit.AuditService auditService) {
+        this.reconciliationService = java.util.Objects.requireNonNull(reconciliationService, "reconciliationService must not be null");
+        this.auditService = java.util.Objects.requireNonNull(auditService, "auditService must not be null");
     }
 
     /**
@@ -33,18 +32,16 @@ public class AdminController {
     @GetMapping("/reconciliation")
     public ResponseEntity<ReconciliationReport> reconcile(org.springframework.security.core.Authentication authentication) {
         ReconciliationReport report = reconciliationService.reconcile();
-        if (auditService != null) {
-            com.ledgercore.security.AuthenticatedUser caller = (authentication != null) ? com.ledgercore.security.AuthenticatedUser.from(authentication) : null;
-            auditService.recordAdmin(
-                    "RECONCILIATION_RUN",
-                    "SUCCESS",
-                    caller != null ? caller.userId() : null,
-                    caller != null ? caller.role() : null,
-                    "SYSTEM",
-                    "RECONCILIATION",
-                    "{\"consistent\":" + report.consistent() + "}"
-            );
-        }
+        com.ledgercore.security.AuthenticatedUser caller = (authentication != null) ? com.ledgercore.security.AuthenticatedUser.from(authentication) : null;
+        auditService.recordAdmin(
+                "RECONCILIATION_RUN",
+                "SUCCESS",
+                caller != null ? caller.userId() : null,
+                caller != null ? caller.role() : null,
+                "SYSTEM",
+                "RECONCILIATION",
+                "{\"consistent\":" + report.consistent() + "}"
+        );
         return ResponseEntity.ok(report);
     }
 }

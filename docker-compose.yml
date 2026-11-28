@@ -32,6 +32,8 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: "broker,controller"
@@ -55,3 +57,5 @@ services:
 volumes:
   pgdata:
     name: ledgercore_pgdata
+  kafka_data:
+    name: ledgercore_kafka_data

@@ -554,8 +554,9 @@ class TransactionalOutboxKafkaIntegrationTest {
 
         // 5. Disallowed DELETE on unpublished row
         UUID unpubId = UUID.randomUUID();
+        UUID unpubTransferId = UUID.randomUUID();
         OutboxEvent unpubEvent = new OutboxEvent(
-                unpubId, "TRANSFER", transferId, "TransferCompleted", 1, "key-2", "{\"test\":true}", now, now
+                unpubId, "TRANSFER", unpubTransferId, "TransferCompleted", 1, "key-2", "{\"test\":true}", now, now
         );
         outboxEventRepository.saveAndFlush(unpubEvent);
 
@@ -630,25 +631,24 @@ class TransactionalOutboxKafkaIntegrationTest {
         UUID oldPublishedId = UUID.randomUUID();
         UUID recentPublishedId = UUID.randomUUID();
         UUID unpublishedId = UUID.randomUUID();
-        UUID transferId = UUID.randomUUID();
 
         // 1. Old published (> 14 days)
         OutboxEvent oldEvent = new OutboxEvent(
-                oldPublishedId, "TRANSFER", transferId, "TransferCompleted", 1, "k1", "{\"old\":true}", oldTimestamp, oldTimestamp
+                oldPublishedId, "TRANSFER", UUID.randomUUID(), "TransferCompleted", 1, "k1", "{\"old\":true}", oldTimestamp, oldTimestamp
         );
         oldEvent.setPublishedAt(oldTimestamp);
         outboxEventRepository.saveAndFlush(oldEvent);
 
         // 2. Recent published (< 14 days)
         OutboxEvent recentEvent = new OutboxEvent(
-                recentPublishedId, "TRANSFER", transferId, "TransferCompleted", 1, "k2", "{\"recent\":true}", recentTimestamp, recentTimestamp
+                recentPublishedId, "TRANSFER", UUID.randomUUID(), "TransferCompleted", 1, "k2", "{\"recent\":true}", recentTimestamp, recentTimestamp
         );
         recentEvent.setPublishedAt(recentTimestamp);
         outboxEventRepository.saveAndFlush(recentEvent);
 
         // 3. Unpublished
         OutboxEvent unpubEvent = new OutboxEvent(
-                unpublishedId, "TRANSFER", transferId, "TransferCompleted", 1, "k3", "{\"unpub\":true}", now, now
+                unpublishedId, "TRANSFER", UUID.randomUUID(), "TransferCompleted", 1, "k3", "{\"unpub\":true}", now, now
         );
         outboxEventRepository.saveAndFlush(unpubEvent);
 
