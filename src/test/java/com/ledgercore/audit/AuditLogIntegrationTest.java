@@ -227,8 +227,8 @@ public class AuditLogIntegrationTest {
         } finally {
             // Restore ev2
             jdbcTemplate.update(
-                    "INSERT INTO audit_events (seq, id, occurred_at, actor_user_id, actor_role, action, outcome, target_type, target_id, request_id, client_ip, details, prev_hash, row_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    ev2.getSeq(), ev2.getId(), java.sql.Timestamp.from(ev2.getOccurredAt()), ev2.getActorUserId(), ev2.getActorRole(), ev2.getAction(), ev2.getOutcome(), ev2.getTargetType(), ev2.getTargetId(), ev2.getRequestId(), ev2.getClientIp(), ev2.getDetails(), ev2.getPrevHash(), ev2.getRowHash()
+                    "INSERT INTO audit_events (seq, id, occurred_at, actor_user_id, actor_role, action, outcome, target_type, target_id, request_id, client_ip, details, prev_hash, row_hash, hash_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ev2.getSeq(), ev2.getId(), java.sql.Timestamp.from(ev2.getOccurredAt()), ev2.getActorUserId(), ev2.getActorRole(), ev2.getAction(), ev2.getOutcome(), ev2.getTargetType(), ev2.getTargetId(), ev2.getRequestId(), ev2.getClientIp(), ev2.getDetails(), ev2.getPrevHash(), ev2.getRowHash(), ev2.getHashVersion()
             );
             jdbcTemplate.execute("ALTER TABLE audit_events ENABLE TRIGGER audit_events_prevent_update_or_delete");
         }

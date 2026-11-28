@@ -149,12 +149,8 @@ public class RateLimitingFilter extends OncePerRequestFilter {
         if (semiIdx >= 0) {
             path = path.substring(0, semiIdx);
         }
-        // URL decode if percent-encoded
-        try {
-            path = URLDecoder.decode(path, StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException ignored) {
-            // retain raw string on decode failure
-        }
+        // Path-safe percent decode (%XX sequences decoded without converting '+' to space)
+        path = decodePathPercent(path);
         // Strip semicolons again in case %3b was decoded to ';'
         semiIdx = path.indexOf(';');
         if (semiIdx >= 0) {
@@ -167,6 +163,29 @@ public class RateLimitingFilter extends OncePerRequestFilter {
             path = path.substring(0, path.length() - 1);
         }
         return path;
+    }
+
+    public static String decodePathPercent(String input) {
+        if (input == null || input.indexOf('%') < 0) {
+            return input;
+        }
+        int len = input.length();
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream(len);
+        for (int i = 0; i < len; i++) {
+            char c = input.charAt(i);
+            if (c == '%' && i + 2 < len) {
+                int d1 = Character.digit(input.charAt(i + 1), 16);
+                int d2 = Character.digit(input.charAt(i + 2), 16);
+                if (d1 >= 0 && d2 >= 0) {
+                    baos.write((d1 << 4) + d2);
+                    i += 2;
+                    continue;
+                }
+            }
+            byte[] charBytes = Character.toString(c).getBytes(StandardCharsets.UTF_8);
+            baos.writeBytes(charBytes);
+        }
+        return baos.toString(StandardCharsets.UTF_8);
     }
 
     public static String extractClientIpKey(String clientIp) {
@@ -200,21 +219,16 @@ public class RateLimitingFilter extends OncePerRequestFilter {
     }
 
     public void evictOldest() {
-        while (windows.size() >= maxTrackedEntries) {
-            String oldestKey = null;
-            long oldestWindowStart = Long.MAX_VALUE;
-            for (Map.Entry<String, Window> entry : windows.entrySet()) {
-                long start = entry.getValue().windowStartEpochSec();
-                if (start < oldestWindowStart) {
-                    oldestWindowStart = start;
-                    oldestKey = entry.getKey();
-                }
-            }
-            if (oldestKey != null) {
-                windows.remove(oldestKey);
-            } else {
-                break;
-            }
+        if (windows.size() < maxTrackedEntries) {
+            return;
+        }
+        int toEvict = Math.max(1, (int) Math.ceil(maxTrackedEntries * 0.10));
+        java.util.List<Map.Entry<String, Window>> sorted = windows.entrySet().stream()
+                .sorted(java.util.Comparator.comparingLong(e -> e.getValue().windowStartEpochSec()))
+                .limit(toEvict)
+                .toList();
+        for (Map.Entry<String, Window> entry : sorted) {
+            windows.remove(entry.getKey());
         }
     }
 

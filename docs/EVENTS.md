@@ -93,7 +93,38 @@ Downstream consumers **MUST** implement idempotency:
 
 ---
 
-## 4. Schema Evolution Policy
+## 5. Outbox Hardening & Operational Controls
+
+### 5.1 Duplicate Event Prevention
+- **Unique Partial Index (`V9__audit_v2_and_outbox_hardening.sql`)**:
+  - `idx_outbox_events_transfer_completed_unique ON outbox_events(aggregate_id) WHERE event_type = 'TransferCompleted'`
+  - Guarantees at the database level that exactly one `TransferCompleted` event can ever be recorded for any given transfer ID.
+  - Concurrently, `outbox_events` has a table constraint `chk_outbox_events_attempts CHECK (attempts >= 0)`.
+
+### 5.2 Poison Message Quarantine Mechanism
+- **Failure Threshold (`max-attempts`)**: Configurable via `ledgercore.outbox.max-attempts` (default: 10).
+- When a poison or unparseable event fails publication `max-attempts` times:
+  1. `OutboxRelay` updates `quarantined_at = clock.instant()`.
+  2. Logs an `ERROR` with the outbox event ID only (no payload or secret data).
+  3. Skips the event in all subsequent polling passes (`SELECT ... WHERE published_at IS NULL AND quarantined_at IS NULL`).
+  4. Healthy outbox events continue processing without head-of-line blocking.
+
+### 5.3 Administrative Status Monitoring
+- **Endpoint**: `GET /api/v1/admin/outbox/status` (Requires `ADMIN` role).
+- **Response**:
+  ```json
+  {
+    "total": 12450,
+    "unpublished": 0,
+    "quarantined": 0,
+    "oldestUnpublishedCreatedAt": null
+  }
+  ```
+
+### 5.4 Broker State Persistence
+- In `docker-compose.yml`, the Kafka container mounts a dedicated named volume `kafka_data:/var/lib/kafka/data`.
+- This ensures topic partitions, committed consumer group offsets, and message logs survive container stop and restart cycles without data loss.
+
 
 LedgerCore strictly adheres to backward and forward compatibility rules for all published events:
 

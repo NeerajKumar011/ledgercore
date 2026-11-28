@@ -19,6 +19,7 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -56,8 +57,10 @@ public class TransferService {
 
     public TransferService(AccountRepository accountRepository,
                            TransferRepository transferRepository,
-                           LedgerEntryRepository ledgerEntryRepository) {
-        this(accountRepository, transferRepository, ledgerEntryRepository, null, "3s", null, null);
+                           LedgerEntryRepository ledgerEntryRepository,
+                           com.ledgercore.outbox.OutboxEventRepository outboxEventRepository,
+                           com.ledgercore.outbox.TransferEventFactory transferEventFactory) {
+        this(accountRepository, transferRepository, ledgerEntryRepository, null, "3s", outboxEventRepository, transferEventFactory);
     }
 
     @Autowired
@@ -66,15 +69,15 @@ public class TransferService {
                            LedgerEntryRepository ledgerEntryRepository,
                            EntityManager entityManager,
                            @Value("${ledgercore.transfer.lock-timeout:3s}") String lockTimeout,
-                           @Autowired(required = false) com.ledgercore.outbox.OutboxEventRepository outboxEventRepository,
-                           @Autowired(required = false) com.ledgercore.outbox.TransferEventFactory transferEventFactory) {
+                           com.ledgercore.outbox.OutboxEventRepository outboxEventRepository,
+                           com.ledgercore.outbox.TransferEventFactory transferEventFactory) {
         this.accountRepository     = accountRepository;
         this.transferRepository    = transferRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
         this.entityManager         = entityManager;
         this.lockTimeout           = (lockTimeout != null && !lockTimeout.isBlank()) ? lockTimeout : "3s";
-        this.outboxEventRepository = outboxEventRepository;
-        this.transferEventFactory  = transferEventFactory != null ? transferEventFactory : new com.ledgercore.outbox.TransferEventFactory();
+        this.outboxEventRepository = Objects.requireNonNull(outboxEventRepository, "outboxEventRepository must not be null");
+        this.transferEventFactory  = Objects.requireNonNull(transferEventFactory, "transferEventFactory must not be null");
     }
 
     // =========================================================================
@@ -201,19 +204,17 @@ public class TransferService {
             transfer.markCompleted();
 
             // ── Step 8: Transactional outbox event creation ──────────────────────
-            if (outboxEventRepository != null) {
-                String kind = (mode == TransferMode.FUNDING || from.getKind() == AccountKind.SYSTEM) ? "DEPOSIT" : "TRANSFER";
-                com.ledgercore.outbox.OutboxEvent outboxEvent = transferEventFactory.createTransferCompletedEvent(
-                        transfer.getId(),
-                        kind,
-                        from.getId(),
-                        to.getId(),
-                        command.amountMinor(),
-                        command.currency(),
-                        now
-                );
-                outboxEventRepository.save(outboxEvent);
-            }
+            String kind = (mode == TransferMode.FUNDING || from.getKind() == AccountKind.SYSTEM) ? "DEPOSIT" : "TRANSFER";
+            com.ledgercore.outbox.OutboxEvent outboxEvent = transferEventFactory.createTransferCompletedEvent(
+                    transfer.getId(),
+                    kind,
+                    from.getId(),
+                    to.getId(),
+                    command.amountMinor(),
+                    command.currency(),
+                    now
+            );
+            outboxEventRepository.save(outboxEvent);
 
             return new TransferResult(transfer.getId(), TransferStatus.COMPLETED, null, false);
         } catch (Exception e) {

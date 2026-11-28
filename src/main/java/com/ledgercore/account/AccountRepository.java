@@ -60,7 +60,7 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
             VALUES
                 (:id, :accountNumber, 'SYSTEM', :currency, 'ACTIVE',
                  0, 0, :now, :now, 'SYSTEM')
-            ON CONFLICT (account_number) DO NOTHING
+            ON CONFLICT DO NOTHING
             """)
     int insertSystemFundingIfAbsent(
             @Param("id")            UUID    id,

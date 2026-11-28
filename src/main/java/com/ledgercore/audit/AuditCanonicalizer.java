@@ -14,6 +14,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.UUID;
 
@@ -168,7 +169,123 @@ public final class AuditCanonicalizer {
     }
 
     /**
-     * Hashes an email or sensitive string to first 16 hex characters of SHA-256 for privacy.
+     * Builds the deterministic canonical v2 string representing the audit event.
+     * Starts with version marker "v2", followed by each field encoded as <byte-length>:<value> (UTF-8 byte length).
+     * Order of fields:
+     * seq, id, occurred_at_micros, actor_user_id, actor_role, action, outcome, target_type, target_id, request_id, client_ip, canonical_details, prev_hash
+     */
+    public static String buildCanonicalStringV2(
+            long seq,
+            UUID id,
+            Instant occurredAt,
+            UUID actorUserId,
+            String actorRole,
+            String action,
+            String outcome,
+            String targetType,
+            String targetId,
+            String requestId,
+            String clientIp,
+            String detailsJson,
+            String prevHash) {
+
+        String idStr = (id != null) ? id.toString() : "";
+        String occurredStr = formatOccurredAt(occurredAt);
+        String actorStr = (actorUserId != null) ? actorUserId.toString() : "";
+        String roleStr = (actorRole != null) ? actorRole : "";
+        String actionStr = (action != null) ? action : "";
+        String outcomeStr = (outcome != null) ? outcome : "";
+        String targetTypeStr = (targetType != null) ? targetType : "";
+        String targetIdStr = (targetId != null) ? targetId : "";
+        String reqIdStr = (requestId != null) ? requestId : "";
+        String ipStr = (clientIp != null) ? clientIp : "";
+        String canonicalDetails = canonicalizeJson(detailsJson);
+        String prevStr = (prevHash != null && !prevHash.isBlank()) ? prevHash : GENESIS_PREV_HASH;
+
+        StringBuilder sb = new StringBuilder("v2");
+        appendFieldV2(sb, String.valueOf(seq));
+        appendFieldV2(sb, idStr);
+        appendFieldV2(sb, occurredStr);
+        appendFieldV2(sb, actorStr);
+        appendFieldV2(sb, roleStr);
+        appendFieldV2(sb, actionStr);
+        appendFieldV2(sb, outcomeStr);
+        appendFieldV2(sb, targetTypeStr);
+        appendFieldV2(sb, targetIdStr);
+        appendFieldV2(sb, reqIdStr);
+        appendFieldV2(sb, ipStr);
+        appendFieldV2(sb, canonicalDetails);
+        appendFieldV2(sb, prevStr);
+
+        return sb.toString();
+    }
+
+    private static void appendFieldV2(StringBuilder sb, String val) {
+        if (val == null) {
+            val = "";
+        }
+        byte[] bytes = val.getBytes(StandardCharsets.UTF_8);
+        sb.append(bytes.length).append(':').append(val);
+    }
+
+    /**
+     * Computes the SHA-256 row hash (64 lowercase hex chars) over the v2 canonical string.
+     */
+    public static String computeRowHashV2(
+            long seq,
+            UUID id,
+            Instant occurredAt,
+            UUID actorUserId,
+            String actorRole,
+            String action,
+            String outcome,
+            String targetType,
+            String targetId,
+            String requestId,
+            String clientIp,
+            String detailsJson,
+            String prevHash) {
+
+        String canonical = buildCanonicalStringV2(
+                seq, id, occurredAt, actorUserId, actorRole, action, outcome,
+                targetType, targetId, requestId, clientIp, detailsJson, prevHash);
+
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(canonical.getBytes(StandardCharsets.UTF_8));
+            return bytesToHex(hash).toLowerCase(java.util.Locale.ROOT);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 algorithm not available", e);
+        }
+    }
+
+    /**
+     * Computes the privacy-preserving email pseudonym using HMAC-SHA256 keyed with AUDIT_HMAC_KEY.
+     * Returns the first 16 lowercase hex characters of the HMAC output.
+     * Uses Locale.ROOT for all case conversions.
+     */
+    public static String computeHmacPseudonym(String email, String hmacKey) {
+        if (email == null || email.isBlank()) {
+            return "";
+        }
+        Objects.requireNonNull(hmacKey, "hmacKey must not be null");
+        byte[] keyBytes = hmacKey.getBytes(StandardCharsets.UTF_8);
+        if (keyBytes.length < 32) {
+            throw new IllegalArgumentException("HMAC key must be at least 32 bytes");
+        }
+        String normalized = email.trim().toLowerCase(java.util.Locale.ROOT);
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(keyBytes, "HmacSHA256"));
+            byte[] hmac = mac.doFinal(normalized.getBytes(StandardCharsets.UTF_8));
+            return bytesToHex(hmac).substring(0, 16).toLowerCase(java.util.Locale.ROOT);
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to compute HMAC-SHA256 pseudonym", e);
+        }
+    }
+
+    /**
+     * Hashes an email or sensitive string to first 16 hex characters of SHA-256 for privacy (v1 legacy).
      */
     public static String hashIdentifier16(String input) {
         if (input == null || input.isBlank()) {
@@ -176,8 +293,8 @@ public final class AuditCanonicalizer {
         }
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(input.trim().toLowerCase().getBytes(StandardCharsets.UTF_8));
-            return bytesToHex(hash).substring(0, 16);
+            byte[] hash = digest.digest(input.trim().toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+            return bytesToHex(hash).substring(0, 16).toLowerCase(java.util.Locale.ROOT);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 algorithm not available", e);
         }

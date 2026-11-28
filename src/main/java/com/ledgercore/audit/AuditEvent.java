@@ -67,6 +67,9 @@ public class AuditEvent {
     @Column(name = "row_hash", length = 64, nullable = false, updatable = false, columnDefinition = "char(64)")
     private String rowHash;
 
+    @Column(name = "hash_version", nullable = false, updatable = false)
+    private short hashVersion = 1;
+
     protected AuditEvent() {
         // JPA
     }
@@ -86,6 +89,25 @@ public class AuditEvent {
             String details,
             String prevHash,
             String rowHash) {
+        this(seq, id, occurredAt, actorUserId, actorRole, action, outcome, targetType, targetId, requestId, clientIp, details, prevHash, rowHash, (short) 1);
+    }
+
+    public AuditEvent(
+            Long seq,
+            UUID id,
+            Instant occurredAt,
+            UUID actorUserId,
+            String actorRole,
+            String action,
+            String outcome,
+            String targetType,
+            String targetId,
+            String requestId,
+            String clientIp,
+            String details,
+            String prevHash,
+            String rowHash,
+            short hashVersion) {
         this.seq = Objects.requireNonNull(seq, "seq must not be null");
         this.id = Objects.requireNonNull(id, "id must not be null");
         this.occurredAt = Objects.requireNonNull(occurredAt, "occurredAt must not be null");
@@ -100,6 +122,11 @@ public class AuditEvent {
         this.details = details;
         this.prevHash = Objects.requireNonNull(prevHash, "prevHash must not be null");
         this.rowHash = Objects.requireNonNull(rowHash, "rowHash must not be null");
+        this.hashVersion = hashVersion;
+    }
+
+    public short getHashVersion() {
+        return hashVersion;
     }
 
     public Long getSeq() {

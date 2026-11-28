@@ -8,9 +8,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
@@ -37,11 +40,35 @@ public class AuditService {
     private final AuditRepository auditRepository;
     private final EntityManager entityManager;
     private final Clock clock;
+    private final TransactionTemplate requiresNewTxTemplate;
+    private final String auditHmacKey;
 
-    public AuditService(AuditRepository auditRepository, EntityManager entityManager, Clock clock) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public AuditService(AuditRepository auditRepository,
+                        EntityManager entityManager,
+                        Clock clock,
+                        PlatformTransactionManager transactionManager,
+                        @org.springframework.beans.factory.annotation.Value("${ledgercore.audit.hmac-key:${AUDIT_HMAC_KEY:}}") String auditHmacKey) {
         this.auditRepository = Objects.requireNonNull(auditRepository, "auditRepository must not be null");
         this.entityManager = Objects.requireNonNull(entityManager, "entityManager must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.requiresNewTxTemplate = new TransactionTemplate(Objects.requireNonNull(transactionManager, "transactionManager must not be null"));
+        this.requiresNewTxTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        if (auditHmacKey == null || auditHmacKey.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("AUDIT_HMAC_KEY configuration is missing or shorter than 32 bytes (must be at least 32 bytes)");
+        }
+        this.auditHmacKey = auditHmacKey.trim();
+    }
+
+    public AuditService(AuditRepository auditRepository,
+                        EntityManager entityManager,
+                        Clock clock) {
+        this(auditRepository, entityManager, clock, new TransactionTemplate().getTransactionManager(), "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    }
+
+    public String pseudonymizeEmail(String email) {
+        return AuditCanonicalizer.computeHmacPseudonym(email, auditHmacKey);
     }
 
     /**
@@ -64,7 +91,6 @@ public class AuditService {
      * Records an authentication event in an independent transaction (REQUIRES_NEW).
      * Fails OPEN: failures are logged at ERROR without leaking secrets, but do not block authentication flows.
      */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public AuditEvent recordAuth(
             String action,
             String outcome,
@@ -74,9 +100,11 @@ public class AuditService {
             String targetId,
             String detailsJson) {
         try {
-            return recordInternal(action, outcome, actorUserId, actorRole, targetType, targetId, detailsJson);
+            return requiresNewTxTemplate.execute(status ->
+                    recordInternal(action, outcome, actorUserId, actorRole, targetType, targetId, detailsJson)
+            );
         } catch (Exception e) {
-            log.error("Failed to record auth audit event for action {}: {}", action, e.getMessage());
+            log.error("Failed to record auth audit event for action {} on target {}: {}", action, targetId, e.getMessage());
             return null;
         }
     }
@@ -114,9 +142,9 @@ public class AuditService {
             requestId = (String) request.getAttribute(RequestIdFilter.REQUEST_ID_ATTRIBUTE);
         }
 
-        // 5. Compute SHA-256 row hash over canonical representation
+        // 5. Compute SHA-256 row hash over canonical v2 representation
         String canonicalDetails = AuditCanonicalizer.canonicalizeJson(detailsJson);
-        String rowHash = AuditCanonicalizer.computeRowHash(
+        String rowHash = AuditCanonicalizer.computeRowHashV2(
                 nextSeq, eventId, occurredAt, actorUserId, actorRole, action, outcome,
                 targetType, targetId, requestId, clientIp, canonicalDetails, prevHash
         );
@@ -125,7 +153,8 @@ public class AuditService {
                 nextSeq, eventId, occurredAt, actorUserId, actorRole, action, outcome,
                 targetType, targetId, requestId, clientIp,
                 canonicalDetails.isEmpty() ? null : canonicalDetails,
-                prevHash, rowHash
+                prevHash, rowHash,
+                (short) 2
         );
 
         return auditRepository.saveAndFlush(event);
@@ -157,32 +186,46 @@ public class AuditService {
                     return new AuditVerificationResponse(false, eventsChecked, event.getSeq(), lastValidSeq, lastValidHash);
                 }
 
-                // Recompute row_hash over canonical representation
-                String expectedRowHash = AuditCanonicalizer.computeRowHash(
-                        event.getSeq(),
-                        event.getId(),
-                        event.getOccurredAt(),
-                        event.getActorUserId(),
-                        event.getActorRole(),
-                        event.getAction(),
-                        event.getOutcome(),
-                        event.getTargetType(),
-                        event.getTargetId(),
-                        event.getRequestId(),
-                        event.getClientIp(),
-                        event.getDetails(),
-                        event.getPrevHash()
-                );
+                // Recompute row_hash over canonical representation based on row hash_version
+                short version = event.getHashVersion();
+                String expectedRowHash;
+                if (version == 2) {
+                    expectedRowHash = AuditCanonicalizer.computeRowHashV2(
+                            event.getSeq(),
+                            event.getId(),
+                            event.getOccurredAt(),
+                            event.getActorUserId(),
+                            event.getActorRole(),
+                            event.getAction(),
+                            event.getOutcome(),
+                            event.getTargetType(),
+                            event.getTargetId(),
+                            event.getRequestId(),
+                            event.getClientIp(),
+                            event.getDetails(),
+                            event.getPrevHash()
+                    );
+                } else {
+                    expectedRowHash = AuditCanonicalizer.computeRowHash(
+                            event.getSeq(),
+                            event.getId(),
+                            event.getOccurredAt(),
+                            event.getActorUserId(),
+                            event.getActorRole(),
+                            event.getAction(),
+                            event.getOutcome(),
+                            event.getTargetType(),
+                            event.getTargetId(),
+                            event.getRequestId(),
+                            event.getClientIp(),
+                            event.getDetails(),
+                            event.getPrevHash()
+                    );
+                }
 
                 if (!expectedRowHash.equals(event.getRowHash())) {
-                    log.error("VERIFY ROW_HASH MISMATCH at seq {}: expected '{}', actual in row '{}'. Canonical: '{}'",
-                            event.getSeq(), expectedRowHash, event.getRowHash(),
-                            AuditCanonicalizer.buildCanonicalString(
-                                    event.getSeq(), event.getId(), event.getOccurredAt(),
-                                    event.getActorUserId(), event.getActorRole(), event.getAction(), event.getOutcome(),
-                                    event.getTargetType(), event.getTargetId(), event.getRequestId(), event.getClientIp(),
-                                    event.getDetails(), event.getPrevHash()
-                            ));
+                    log.error("VERIFY ROW_HASH MISMATCH at seq {}: expected '{}', actual in row '{}'",
+                            event.getSeq(), expectedRowHash, event.getRowHash());
                     return new AuditVerificationResponse(false, eventsChecked, event.getSeq(), lastValidSeq, lastValidHash);
                 }
 
@@ -192,9 +235,31 @@ public class AuditService {
                 lastSeq = event.getSeq();
                 eventsChecked++;
             }
+            // Clear Hibernate persistence context after each batch to prevent unbounded heap memory growth
+            checkAndClearSession();
         }
 
         return new AuditVerificationResponse(true, eventsChecked, null, lastValidSeq, lastValidHash);
+    }
+
+    private volatile int peakSessionEntityCount = 0;
+
+    public int getPeakSessionEntityCount() {
+        return peakSessionEntityCount;
+    }
+
+    private void checkAndClearSession() {
+        try {
+            org.hibernate.Session session = entityManager.unwrap(org.hibernate.Session.class);
+            if (session instanceof org.hibernate.engine.spi.SharedSessionContractImplementor impl) {
+                int managed = impl.getPersistenceContext().getNumberOfManagedEntities();
+                if (managed > peakSessionEntityCount) {
+                    peakSessionEntityCount = managed;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        entityManager.clear();
     }
 
     /**
