@@ -45,6 +45,10 @@ public class AuthService {
     private final Clock clock;
     private final Duration refreshTokenTtl;
     private final String dummyHash;
+    private volatile Runnable postCasHook;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ledgercore.audit.AuditService auditService;
 
     @org.springframework.beans.factory.annotation.Autowired
     public AuthService(UserRepository userRepository,
@@ -88,17 +92,36 @@ public class AuthService {
         String passwordHash = passwordEncoder.encode(request.password());
 
         // 2. Short, scoped database transaction to check and persist user
-        User saved = transactionTemplate.execute(status -> {
-            if (userRepository.findByEmailIgnoreCase(normalizedEmail).isPresent()) {
-                throw new EmailAlreadyExistsException("Email already registered: " + normalizedEmail);
+        User saved;
+        try {
+            saved = transactionTemplate.execute(status -> {
+                if (userRepository.findByEmailIgnoreCase(normalizedEmail).isPresent()) {
+                    throw new EmailAlreadyExistsException("Email already registered");
+                }
+                User user = User.createCustomer(normalizedEmail, passwordHash);
+                try {
+                    return userRepository.saveAndFlush(user);
+                } catch (DataIntegrityViolationException ex) {
+                    throw new EmailAlreadyExistsException("Email already registered");
+                }
+            });
+        } catch (EmailAlreadyExistsException e) {
+            if (auditService != null) {
+                auditService.recordAuth(
+                        "REGISTER", "FAILURE", null, null,
+                        "USER", com.ledgercore.audit.AuditCanonicalizer.hashIdentifier16(normalizedEmail),
+                        "{\"reason\":\"DUPLICATE_EMAIL\"}"
+                );
             }
-            User user = User.createCustomer(normalizedEmail, passwordHash);
-            try {
-                return userRepository.saveAndFlush(user);
-            } catch (DataIntegrityViolationException ex) {
-                throw new EmailAlreadyExistsException("Email already registered: " + normalizedEmail);
-            }
-        });
+            throw e;
+        }
+
+        if (auditService != null) {
+            auditService.recordAuth(
+                    "REGISTER", "SUCCESS", saved.getId(), saved.getRole().name(),
+                    "USER", saved.getId().toString(), null
+            );
+        }
 
         return new RegisterResponse(saved.getId(), saved.getEmail(), saved.getRole().name());
     }
@@ -115,7 +138,16 @@ public class AuthService {
 
             // Check if locked: run dummy BCrypt for timing parity and reject without revealing lock state
             if (user.isLocked(now)) {
+                transactionTemplate.executeWithoutResult(status -> {
+                    userRepository.recordLoginFailure(user.getId(), now);
+                });
                 passwordEncoder.matches(request.password(), dummyHash);
+                if (auditService != null) {
+                    auditService.recordAuth(
+                            "LOGIN_FAILURE", "FAILURE", user.getId(), user.getRole().name(),
+                            "USER", user.getId().toString(), "{\"reason\":\"LOCKED\"}"
+                    );
+                }
                 throw new BadCredentialsException("Invalid email or password");
             }
 
@@ -127,15 +159,27 @@ public class AuthService {
                 transactionTemplate.executeWithoutResult(status -> {
                     userRepository.recordLoginFailure(user.getId(), now);
                 });
+                if (auditService != null) {
+                    auditService.recordAuth(
+                            "LOGIN_FAILURE", "FAILURE", user.getId(), user.getRole().name(),
+                            "USER", user.getId().toString(), "{\"reason\":\"BAD_CREDENTIALS\"}"
+                    );
+                }
                 throw new BadCredentialsException("Invalid email or password");
             }
 
             if (!user.isEnabled()) {
+                if (auditService != null) {
+                    auditService.recordAuth(
+                            "LOGIN_FAILURE", "FAILURE", user.getId(), user.getRole().name(),
+                            "USER", user.getId().toString(), "{\"reason\":\"DISABLED\"}"
+                    );
+                }
                 throw new BadCredentialsException("Invalid email or password");
             }
 
             // 3. Reset lockout counters and issue access + refresh tokens
-            return transactionTemplate.execute(status -> {
+            AuthResponse response = transactionTemplate.execute(status -> {
                 userRepository.resetLoginLockout(user.getId(), now);
 
                 String accessToken = jwtService.generateToken(user.getId(), user.getRole().name(), user.getTokenVersion());
@@ -157,70 +201,114 @@ public class AuthService {
 
                 return AuthResponse.of(accessToken, jwtService.getTokenExpiration().toSeconds(), rawRefreshToken, refreshTokenTtl.toSeconds());
             });
+
+            if (auditService != null) {
+                auditService.recordAuth(
+                        "LOGIN_SUCCESS", "SUCCESS", user.getId(), user.getRole().name(),
+                        "USER", user.getId().toString(), null
+                );
+            }
+
+            return response;
         } else {
             // Mitigate timing leakage by running BCrypt against dummy hash outside transaction
             passwordEncoder.matches(request.password(), dummyHash);
+            if (auditService != null) {
+                auditService.recordAuth(
+                        "LOGIN_FAILURE", "FAILURE", null, null,
+                        "USER", com.ledgercore.audit.AuditCanonicalizer.hashIdentifier16(normalizedEmail),
+                        "{\"reason\":\"BAD_CREDENTIALS\"}"
+                );
+            }
             throw new BadCredentialsException("Invalid email or password");
         }
+    }
+
+    public void setPostCasHook(Runnable postCasHook) {
+        this.postCasHook = postCasHook;
     }
 
     public AuthResponse refresh(RefreshTokenRequest request) {
         Instant now = clock.instant();
         String tokenHash = RefreshTokenGenerator.hashToken(request.refreshToken());
 
-        // 1. Atomic update in its own transaction: marks used if valid
-        int updated = transactionTemplate.execute(status ->
-                refreshTokenRepository.markUsedIfValid(tokenHash, now)
-        );
+        // CAS (mark used), new token insert, and setReplacedBy in ONE single transaction
+        AuthResponse response = transactionTemplate.execute(status -> {
+            int updated = refreshTokenRepository.markUsedIfValid(tokenHash, now);
+            if (updated != 1) {
+                return null;
+            }
 
-        if (updated == 1) {
-            return transactionTemplate.execute(status -> {
-                RefreshToken oldToken = refreshTokenRepository.findByTokenHash(tokenHash)
-                        .orElseThrow(() -> new BadCredentialsException("Invalid or revoked refresh token"));
+            if (postCasHook != null) {
+                postCasHook.run();
+            }
 
-                User user = userRepository.findById(oldToken.getUserId())
-                        .orElseThrow(() -> new BadCredentialsException("Invalid or revoked refresh token"));
+            RefreshToken oldToken = refreshTokenRepository.findByTokenHash(tokenHash)
+                    .orElseThrow(() -> new BadCredentialsException("Invalid or revoked refresh token"));
 
-                if (!user.isEnabled()) {
-                    throw new BadCredentialsException("Invalid or revoked refresh token");
-                }
+            User user = userRepository.findById(oldToken.getUserId())
+                    .orElseThrow(() -> new BadCredentialsException("Invalid or revoked refresh token"));
 
-                // Issue new tokens in same family
-                String newRawRefreshToken = RefreshTokenGenerator.generateRawToken();
-                String newHash = RefreshTokenGenerator.hashToken(newRawRefreshToken);
-                UUID newId = UUID.randomUUID();
-                Instant expiresAt = now.plus(refreshTokenTtl);
+            if (!user.isEnabled()) {
+                throw new BadCredentialsException("Invalid or revoked refresh token");
+            }
 
-                RefreshToken newToken = new RefreshToken(
-                        newId,
-                        user.getId(),
-                        oldToken.getFamilyId(),
-                        newHash,
-                        now,
-                        expiresAt
+            // Issue new tokens in same family
+            String newRawRefreshToken = RefreshTokenGenerator.generateRawToken();
+            String newHash = RefreshTokenGenerator.hashToken(newRawRefreshToken);
+            UUID newId = UUID.randomUUID();
+            Instant expiresAt = now.plus(refreshTokenTtl);
+
+            RefreshToken newToken = new RefreshToken(
+                    newId,
+                    user.getId(),
+                    oldToken.getFamilyId(),
+                    newHash,
+                    now,
+                    expiresAt
+            );
+            refreshTokenRepository.save(newToken);
+            refreshTokenRepository.setReplacedBy(oldToken.getId(), newId);
+
+            // Use CURRENT role and token_version from database
+            String accessToken = jwtService.generateToken(user.getId(), user.getRole().name(), user.getTokenVersion());
+
+            return AuthResponse.of(accessToken, jwtService.getTokenExpiration().toSeconds(), newRawRefreshToken, refreshTokenTtl.toSeconds());
+        });
+
+        if (response != null) {
+            if (auditService != null) {
+                RefreshToken token = refreshTokenRepository.findByTokenHash(tokenHash).orElse(null);
+                UUID familyId = (token != null) ? token.getFamilyId() : null;
+                auditService.recordAuth(
+                        "REFRESH_SUCCESS", "SUCCESS",
+                        token != null ? token.getUserId() : null, null,
+                        "REFRESH_TOKEN", familyId != null ? familyId.toString() : null, null
                 );
-                refreshTokenRepository.save(newToken);
-                refreshTokenRepository.setReplacedBy(oldToken.getId(), newId);
+            }
+            return response;
+        }
 
-                // Use CURRENT role and token_version from database
-                String accessToken = jwtService.generateToken(user.getId(), user.getRole().name(), user.getTokenVersion());
-
-                return AuthResponse.of(accessToken, jwtService.getTokenExpiration().toSeconds(), newRawRefreshToken, refreshTokenTtl.toSeconds());
-            });
-        } else {
-            // If token exists and was already used or revoked: reuse detected -> revoke family
-            // Must be committed in a separate transaction so that throwing BadCredentialsException does not roll it back
-            transactionTemplate.executeWithoutResult(status -> {
-                Optional<RefreshToken> existing = refreshTokenRepository.findByTokenHash(tokenHash);
-                if (existing.isPresent()) {
-                    RefreshToken token = existing.get();
-                    if (token.getUsedAt() != null || token.getRevokedAt() != null) {
-                        refreshTokenRepository.revokeFamily(token.getFamilyId(), now);
+        // Reuse detection: if token exists and was already used or revoked -> revoke family
+        // Must be committed in a separate transaction so that throwing BadCredentialsException does not roll it back
+        transactionTemplate.executeWithoutResult(status -> {
+            Optional<RefreshToken> existing = refreshTokenRepository.findByTokenHash(tokenHash);
+            if (existing.isPresent()) {
+                RefreshToken token = existing.get();
+                if (token.getUsedAt() != null || token.getRevokedAt() != null) {
+                    refreshTokenRepository.revokeFamily(token.getFamilyId(), now);
+                    if (auditService != null) {
+                        auditService.recordAuth(
+                                "REFRESH_REUSE_DETECTED", "FAILURE",
+                                token.getUserId(), null,
+                                "REFRESH_TOKEN", token.getFamilyId().toString(),
+                                "{\"reason\":\"REUSE_DETECTED\"}"
+                        );
                     }
                 }
-            });
-            throw new BadCredentialsException("Invalid or revoked refresh token");
-        }
+            }
+        });
+        throw new BadCredentialsException("Invalid or revoked refresh token");
     }
 
     public void logout(RefreshTokenRequest request) {
@@ -233,6 +321,13 @@ public class AuthService {
         transactionTemplate.executeWithoutResult(status -> {
             refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(token -> {
                 refreshTokenRepository.revokeFamily(token.getFamilyId(), now);
+                if (auditService != null) {
+                    auditService.recordAuth(
+                            "LOGOUT", "SUCCESS",
+                            token.getUserId(), null,
+                            "REFRESH_TOKEN", token.getFamilyId().toString(), null
+                    );
+                }
             });
         });
     }
@@ -244,6 +339,13 @@ public class AuthService {
         transactionTemplate.executeWithoutResult(status -> {
             refreshTokenRepository.revokeAllForUser(userId, now);
             userRepository.incrementTokenVersion(userId, now);
+            if (auditService != null) {
+                auditService.recordAuth(
+                        "LOGOUT_ALL", "SUCCESS",
+                        userId, null,
+                        "USER", userId.toString(), null
+                );
+            }
         });
     }
 
@@ -259,10 +361,21 @@ public class AuthService {
                     .orElseThrow(() -> new UserNotFoundException(targetUserId));
             userRepository.disableUser(targetUserId, now);
             refreshTokenRepository.revokeAllForUser(targetUserId, now);
+            if (auditService != null) {
+                auditService.recordAdmin(
+                        "USER_DISABLED", "SUCCESS",
+                        caller.userId(), caller.role(),
+                        "USER", targetUserId.toString(), null
+                );
+            }
         });
     }
 
     public void enableUser(UUID targetUserId) {
+        enableUser(targetUserId, null);
+    }
+
+    public void enableUser(UUID targetUserId, AuthenticatedUser caller) {
         Objects.requireNonNull(targetUserId, "targetUserId must not be null");
         Instant now = clock.instant();
 
@@ -270,6 +383,14 @@ public class AuthService {
             User user = userRepository.findById(targetUserId)
                     .orElseThrow(() -> new UserNotFoundException(targetUserId));
             userRepository.enableUser(targetUserId, now);
+            if (auditService != null) {
+                auditService.recordAdmin(
+                        "USER_ENABLED", "SUCCESS",
+                        caller != null ? caller.userId() : null,
+                        caller != null ? caller.role() : null,
+                        "USER", targetUserId.toString(), null
+                );
+            }
         });
     }
 }

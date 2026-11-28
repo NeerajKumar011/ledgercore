@@ -48,6 +48,9 @@ public class ReconciliationService {
         // Check D: No PENDING transfers in committed data
         checkPendingTransfers(problems);
 
+        // Check E: Transactional Outbox integrity
+        checkOutboxIntegrity(problems);
+
         boolean consistent = problems.isEmpty();
         return new ReconciliationReport(
                 consistent,
@@ -167,6 +170,49 @@ public class ReconciliationService {
                 .query((rs, rowNum) -> String.format(
                         "Committed transfer %s is in PENDING status (expected COMPLETED or FAILED)",
                         rs.getString("id")
+                ))
+                .list()
+                .forEach(problems::add);
+    }
+
+    private void checkOutboxIntegrity(List<String> problems) {
+        // E1: Every COMPLETED transfer has exactly one TransferCompleted outbox event
+        String sqlCompletedMissingOrDuplicate = """
+                SELECT t.id, COUNT(oe.id) AS event_count
+                FROM transfers t
+                LEFT JOIN outbox_events oe ON oe.aggregate_id = t.id AND oe.event_type = 'TransferCompleted'
+                WHERE t.status = 'COMPLETED'
+                GROUP BY t.id
+                HAVING COUNT(oe.id) <> 1
+                """;
+
+        jdbcClient.sql(sqlCompletedMissingOrDuplicate)
+                .query((rs, rowNum) -> {
+                    long count = rs.getLong("event_count");
+                    String transferId = rs.getString("id");
+                    if (count == 0) {
+                        return String.format("Transfer %s (COMPLETED) has missing TransferCompleted outbox event", transferId);
+                    } else {
+                        return String.format("Transfer %s (COMPLETED) has duplicate TransferCompleted outbox events (count=%d)", transferId, count);
+                    }
+                })
+                .list()
+                .forEach(problems::add);
+
+        // E2: No outbox event refers to a transfer that is not COMPLETED (or missing)
+        String sqlOutboxNonCompleted = """
+                SELECT oe.id, oe.aggregate_id, t.status
+                FROM outbox_events oe
+                LEFT JOIN transfers t ON oe.aggregate_id = t.id
+                WHERE oe.aggregate_type = 'TRANSFER' AND (t.id IS NULL OR t.status <> 'COMPLETED')
+                """;
+
+        jdbcClient.sql(sqlOutboxNonCompleted)
+                .query((rs, rowNum) -> String.format(
+                        "Outbox event %s refers to non-completed or missing transfer %s (status=%s)",
+                        rs.getString("id"),
+                        rs.getString("aggregate_id"),
+                        rs.getString("status")
                 ))
                 .list()
                 .forEach(problems::add);

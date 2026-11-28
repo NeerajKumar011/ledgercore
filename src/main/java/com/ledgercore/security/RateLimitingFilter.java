@@ -16,10 +16,12 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -29,7 +31,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>Runs early in the filter chain before Spring Security and any BCrypt hashing to prevent CPU exhaustion.
  * Uses request.getRemoteAddr() only; X-Forwarded-For is explicitly ignored as it can be spoofed by untrusted clients.
- * Memory is strictly bounded to MAX_TRACKED_ENTRIES with automatic eviction of expired 60-second windows.
+ * For IPv6 addresses, requests are keyed on the /64 prefix to prevent rotation bypasses.
+ * Memory is strictly bounded to MAX_TRACKED_ENTRIES with eviction of expired windows followed by
+ * the oldest window start epoch second.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 3)
@@ -41,6 +45,7 @@ public class RateLimitingFilter extends OncePerRequestFilter {
     private int loginLimit;
     private int registerLimit;
     private int refreshLimit;
+    private int maxTrackedEntries = MAX_TRACKED_ENTRIES;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
@@ -66,20 +71,20 @@ public class RateLimitingFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        String uri = request.getRequestURI();
         String method = request.getMethod();
-
         if (!"POST".equalsIgnoreCase(method)) {
             filterChain.doFilter(request, response);
             return;
         }
 
+        String path = normalizePath(request);
+
         int limit;
-        if ("/api/v1/auth/login".equals(uri)) {
+        if ("/api/v1/auth/login".equals(path)) {
             limit = loginLimit;
-        } else if ("/api/v1/auth/register".equals(uri)) {
+        } else if ("/api/v1/auth/register".equals(path)) {
             limit = registerLimit;
-        } else if ("/api/v1/auth/refresh".equals(uri)) {
+        } else if ("/api/v1/auth/refresh".equals(path)) {
             limit = refreshLimit;
         } else {
             filterChain.doFilter(request, response);
@@ -89,16 +94,17 @@ public class RateLimitingFilter extends OncePerRequestFilter {
         long nowSec = clock.instant().getEpochSecond();
 
         // Evict expired entries every 100 requests or when approaching capacity
-        if (requestCounter.incrementAndGet() % 100 == 0 || windows.size() >= MAX_TRACKED_ENTRIES) {
+        if (requestCounter.incrementAndGet() % 100 == 0 || windows.size() >= maxTrackedEntries) {
             evictExpired(nowSec);
         }
 
-        // Strictly use getRemoteAddr(); never trust X-Forwarded-For directly
-        String clientIp = request.getRemoteAddr();
-        String key = uri + ":" + clientIp;
+        // Strictly use getRemoteAddr(); never trust X-Forwarded-For directly.
+        // IPv6 addresses are keyed on the /64 prefix to prevent rotation bypasses.
+        String clientIpKey = extractClientIpKey(request.getRemoteAddr());
+        String key = path + ":" + clientIpKey;
 
-        // If map is still full after eviction, prevent memory growth by dropping oldest
-        if (windows.size() >= MAX_TRACKED_ENTRIES && !windows.containsKey(key)) {
+        // If map is still full after eviction, prevent memory growth by dropping oldest window start
+        if (windows.size() >= maxTrackedEntries && !windows.containsKey(key)) {
             evictOldest();
         }
 
@@ -118,15 +124,97 @@ public class RateLimitingFilter extends OncePerRequestFilter {
         filterChain.doFilter(request, response);
     }
 
+    public static String normalizePath(HttpServletRequest request) {
+        String path = request.getServletPath();
+        if (path == null || path.isEmpty()) {
+            path = request.getRequestURI();
+        } else if (request.getPathInfo() != null) {
+            path = path + request.getPathInfo();
+        }
+        return normalizePathString(path);
+    }
+
+    public static String normalizePathString(String rawPath) {
+        if (rawPath == null) {
+            return "";
+        }
+        String path = rawPath;
+        // Strip query string if present
+        int queryIdx = path.indexOf('?');
+        if (queryIdx >= 0) {
+            path = path.substring(0, queryIdx);
+        }
+        // Strip path parameters (matrix variables after ';')
+        int semiIdx = path.indexOf(';');
+        if (semiIdx >= 0) {
+            path = path.substring(0, semiIdx);
+        }
+        // URL decode if percent-encoded
+        try {
+            path = URLDecoder.decode(path, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException ignored) {
+            // retain raw string on decode failure
+        }
+        // Strip semicolons again in case %3b was decoded to ';'
+        semiIdx = path.indexOf(';');
+        if (semiIdx >= 0) {
+            path = path.substring(0, semiIdx);
+        }
+        // Collapse multiple consecutive slashes
+        path = path.replaceAll("/+", "/");
+        // Strip trailing slash unless root "/"
+        if (path.length() > 1 && path.endsWith("/")) {
+            path = path.substring(0, path.length() - 1);
+        }
+        return path;
+    }
+
+    public static String extractClientIpKey(String clientIp) {
+        if (clientIp == null || clientIp.isBlank()) {
+            return "unknown";
+        }
+        String ip = clientIp.trim();
+        // Remove zone/scope ID if present (e.g. fe80::1%eth0)
+        int percentIndex = ip.indexOf('%');
+        if (percentIndex >= 0) {
+            ip = ip.substring(0, percentIndex);
+        }
+        try {
+            InetAddress addr = InetAddress.getByName(ip);
+            if (addr instanceof Inet6Address inet6) {
+                byte[] bytes = inet6.getAddress();
+                // Zero out the lower 64 bits (host identifier) to key on /64 subnet
+                for (int i = 8; i < 16; i++) {
+                    bytes[i] = 0;
+                }
+                return InetAddress.getByAddress(bytes).getHostAddress() + "/64";
+            }
+            return addr.getHostAddress();
+        } catch (Exception e) {
+            return ip;
+        }
+    }
+
     public void evictExpired(long nowSec) {
         windows.entrySet().removeIf(entry -> nowSec - entry.getValue().windowStartEpochSec() >= WINDOW_SECONDS);
     }
 
-    private void evictOldest() {
-        Iterator<Map.Entry<String, Window>> it = windows.entrySet().iterator();
-        if (it.hasNext()) {
-            it.next();
-            it.remove();
+    public void evictOldest() {
+        while (windows.size() >= maxTrackedEntries) {
+            String oldestKey = null;
+            long oldestWindowStart = Long.MAX_VALUE;
+            for (Map.Entry<String, Window> entry : windows.entrySet()) {
+                long start = entry.getValue().windowStartEpochSec();
+                if (start < oldestWindowStart) {
+                    oldestWindowStart = start;
+                    oldestKey = entry.getKey();
+                }
+            }
+            if (oldestKey != null) {
+                windows.remove(oldestKey);
+            } else {
+                break;
+            }
         }
     }
 
@@ -146,8 +234,25 @@ public class RateLimitingFilter extends OncePerRequestFilter {
         this.refreshLimit = refreshLimit;
     }
 
+    public void setMaxTrackedEntries(int maxTrackedEntries) {
+        this.maxTrackedEntries = maxTrackedEntries;
+    }
+
+    public int getMaxTrackedEntries() {
+        return maxTrackedEntries;
+    }
+
+    public void putWindow(String key, Window window) {
+        windows.put(key, window);
+    }
+
+    public Window getWindow(String key) {
+        return windows.get(key);
+    }
+
     public void clear() {
         windows.clear();
+        maxTrackedEntries = MAX_TRACKED_ENTRIES;
     }
 
     private void send429(HttpServletRequest request, HttpServletResponse response, long retryAfter) throws IOException {

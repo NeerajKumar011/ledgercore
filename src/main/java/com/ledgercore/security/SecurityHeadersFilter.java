@@ -12,11 +12,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 
 /**
- * Enforces baseline security response headers on all HTTP responses:
+ * Filter that attaches security headers to every HTTP response:
  * - X-Content-Type-Options: nosniff
- * - Cache-Control: no-store for /api/**
  * - Content-Security-Policy: default-src 'none'; frame-ancestors 'none'
  * - Referrer-Policy: no-referrer
+ * - Cache-Control: no-store (for all /api/ endpoints, evaluated using normalized path)
  * - X-Frame-Options: DENY
  */
 @Component
@@ -32,8 +32,8 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
         response.setHeader("Referrer-Policy", "no-referrer");
         response.setHeader("X-Frame-Options", "DENY");
 
-        String uri = request.getRequestURI();
-        if (uri != null && uri.startsWith("/api/")) {
+        String path = RateLimitingFilter.normalizePath(request);
+        if (path != null && path.startsWith("/api/")) {
             response.setHeader("Cache-Control", "no-store");
         }
 

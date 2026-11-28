@@ -46,6 +46,8 @@ public class TransferService {
     private final LedgerEntryRepository  ledgerEntryRepository;
     private final EntityManager          entityManager;
     private final String                 lockTimeout;
+    private final com.ledgercore.outbox.OutboxEventRepository outboxEventRepository;
+    private final com.ledgercore.outbox.TransferEventFactory   transferEventFactory;
 
     private enum TransferMode {
         CUSTOMER_TO_CUSTOMER,
@@ -55,7 +57,7 @@ public class TransferService {
     public TransferService(AccountRepository accountRepository,
                            TransferRepository transferRepository,
                            LedgerEntryRepository ledgerEntryRepository) {
-        this(accountRepository, transferRepository, ledgerEntryRepository, null, "3s");
+        this(accountRepository, transferRepository, ledgerEntryRepository, null, "3s", null, null);
     }
 
     @Autowired
@@ -63,12 +65,16 @@ public class TransferService {
                            TransferRepository transferRepository,
                            LedgerEntryRepository ledgerEntryRepository,
                            EntityManager entityManager,
-                           @Value("${ledgercore.transfer.lock-timeout:3s}") String lockTimeout) {
+                           @Value("${ledgercore.transfer.lock-timeout:3s}") String lockTimeout,
+                           @Autowired(required = false) com.ledgercore.outbox.OutboxEventRepository outboxEventRepository,
+                           @Autowired(required = false) com.ledgercore.outbox.TransferEventFactory transferEventFactory) {
         this.accountRepository     = accountRepository;
         this.transferRepository    = transferRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
         this.entityManager         = entityManager;
         this.lockTimeout           = (lockTimeout != null && !lockTimeout.isBlank()) ? lockTimeout : "3s";
+        this.outboxEventRepository = outboxEventRepository;
+        this.transferEventFactory  = transferEventFactory != null ? transferEventFactory : new com.ledgercore.outbox.TransferEventFactory();
     }
 
     // =========================================================================
@@ -193,6 +199,21 @@ public class TransferService {
             ledgerEntryRepository.save(credit);
 
             transfer.markCompleted();
+
+            // ── Step 8: Transactional outbox event creation ──────────────────────
+            if (outboxEventRepository != null) {
+                String kind = (mode == TransferMode.FUNDING || from.getKind() == AccountKind.SYSTEM) ? "DEPOSIT" : "TRANSFER";
+                com.ledgercore.outbox.OutboxEvent outboxEvent = transferEventFactory.createTransferCompletedEvent(
+                        transfer.getId(),
+                        kind,
+                        from.getId(),
+                        to.getId(),
+                        command.amountMinor(),
+                        command.currency(),
+                        now
+                );
+                outboxEventRepository.save(outboxEvent);
+            }
 
             return new TransferResult(transfer.getId(), TransferStatus.COMPLETED, null, false);
         } catch (Exception e) {

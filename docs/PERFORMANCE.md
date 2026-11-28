@@ -47,3 +47,22 @@ In all 3 runs:
    - Idempotency reservation: `INSERT ... ON CONFLICT DO NOTHING`
    - Two ledger entry inserts with deferred constraint trigger verification: `ledger_entries_journal_balanced_chk` evaluated at transaction commit
 5. **Purpose of Benchmark:** This test serves as a **concurrency stress test** to prove data consistency, deadlock prevention, zero double-spending, and race safety under heavy contention. It is **not** a tuned production throughput benchmark claim. Production setups with dedicated database servers, optimized connection pools, and distributed instances would exhibit different latency distributions and throughput characteristics.
+
+---
+
+## 4. Phase 5A Outbox Overhead Analysis (500 Transfers Across 50 Accounts)
+
+In Phase 5, Step A, every `COMPLETED` transfer atomically writes an outbox row into `outbox_events` within the primary database transaction. Below is the honest comparison of the 500-transfer concurrency benchmark with and without transactional outbox writes:
+
+| Metric | Phase 2C Baseline (No Outbox) | Phase 5A (With Atomic Outbox Insert) | Variance |
+|---|---|---|---|
+| **Wall Clock Time** | 1880 ms – 2406 ms | **2005 ms** | Within baseline range |
+| **Throughput (tx/s)** | 207.81 – 265.96 tx/sec | **249.38 tx/sec** | Within baseline range |
+| **p50 Latency** | 99 – 123 ms | **109 ms** | Within baseline range (+10 ms vs min, -14 ms vs max) |
+| **p95 Latency** | 246 – 349 ms | **262 ms** | Within baseline range |
+| **Max Latency** | 524 – 752 ms | **475 ms** | -49 ms (no latency regression) |
+| **Transfers Completed** | 500 / 500 | **500 / 500** | 100% |
+| **Reconciliation Consistency** | 100% (0 errors) | **100% (0 errors)** | 100% |
+
+### Conclusion
+Adding the single atomic `INSERT INTO outbox_events ...` in the same PostgreSQL transaction incurs **negligible performance overhead**. The outbox write uses indexed primary keys (`id UUID`) and does not contend with the account row locks. Background event publishing (`OutboxRelay`) is decoupled via asynchronous polling (`SKIP LOCKED`), isolating transaction latency from Kafka broker publish time.
