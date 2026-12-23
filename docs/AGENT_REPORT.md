@@ -1,14 +1,14 @@
 # LedgerCore Agent Report
 
 ## Current status
-Phase 5A-FIX (Audit v2 Canonicalization, Lock Ordering, Pool Starvation, Fail-Open Auth, Bounded Verification, Outbox Hardening & Quarantine) COMPLETED & VERIFIED.
-All 197 tests passing (0 failures, 0 errors, 0 skipped). V1-V8 untouched. Immutability verified.
+Phase 5C-LC (Golden Contract Samples, Contract Tests, Demo Burst Script, Integration Runbook & Dummy AUDIT_HMAC_KEY Guard) COMPLETED & VERIFIED.
+All 202 tests passing (0 failures, 0 errors, 0 skipped). V1-V9 untouched.
 
 ## Open issues
-None.
+- Manual end-to-end run across LedgerCore and SentinelPay (`docs/INTEGRATION.md`) has not been executed yet.
 
 ## Manual actions needed from the human
-Review changes on branch `phase-4c-audit` and commit.
+Review changes on branch `phase-5c-contract`, commit, and execute the manual end-to-end run in `docs/INTEGRATION.md`.
 
 ## Log
 
@@ -331,3 +331,23 @@ Review changes on branch `phase-4c-audit` and commit.
        ```text
        NAME      IMAGE     COMMAND   SERVICE   CREATED   STATUS    PORTS
        ```
+
+---
+
+### Entry 22: Phase 5C-LC — LedgerCore <-> SentinelPay Contract & Integration Prep
+- **Date & Time:** 2026-12-23 10:38:27 UTC+5:30
+- **Phase:** Phase 5C-LC
+- **Status:** Complete (202 Tests Passing, 0 Failures, 0 Errors)
+- **Changes:**
+  - `docs/samples/transfer-completed-transfer.json`, `docs/samples/transfer-completed-deposit.json`, `docs/samples/CHECKSUMS.txt`, `docs/samples/README.md`: Golden `TransferCompleted` v1 contract samples and SHA-256 checksums.
+  - `TransferEventFactory` & `TransferEventContractTest`: Fixed-id/fixed-clock overload and strict JSON/key contract test.
+  - `scripts/demo-burst.ps1`: PowerShell 5.1 demo script (normal, 6x burst, >1,000,000 minor-unit transfer) using env vars only.
+  - `docs/INTEGRATION.md`: Manual end-to-end runbook and Windows PowerShell pitfalls.
+  - `.env.example` & `AuditService` + `AuditHmacKeyStartupFailureTest`: `DB_PORT` 5433 note and rejection of dummy `AUDIT_HMAC_KEY` outside `test` profile.
+  - `docs/phases/5C-LC_LOG.md`: Phase log.
+- **Verification (`.\mvnw.cmd test` WITHOUT `JAVA_TOOL_OPTIONS`):**
+  ```text
+  [INFO] Tests run: 202, Failures: 0, Errors: 0, Skipped: 0
+  [INFO] BUILD SUCCESS
+  [INFO] Total time:  03:15 min
+  ```

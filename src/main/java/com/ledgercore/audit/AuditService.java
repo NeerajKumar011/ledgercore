@@ -35,6 +35,7 @@ public class AuditService {
     private static final Logger log = LoggerFactory.getLogger(AuditService.class);
 
     public static final long AUDIT_ADVISORY_LOCK_ID = 8492049102941029384L;
+    public static final String DUMMY_AUDIT_HMAC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     private static final int VERIFY_BATCH_SIZE = 1000;
 
     private final AuditRepository auditRepository;
@@ -48,7 +49,18 @@ public class AuditService {
                         EntityManager entityManager,
                         Clock clock,
                         PlatformTransactionManager transactionManager,
-                        @org.springframework.beans.factory.annotation.Value("${ledgercore.audit.hmac-key:${AUDIT_HMAC_KEY:}}") String auditHmacKey) {
+                        @org.springframework.beans.factory.annotation.Value("${ledgercore.audit.hmac-key:${AUDIT_HMAC_KEY:}}") String auditHmacKey,
+                        org.springframework.core.env.Environment environment) {
+        this(auditRepository, entityManager, clock, transactionManager, auditHmacKey,
+                environment != null && environment.acceptsProfiles(org.springframework.core.env.Profiles.of("test")));
+    }
+
+    public AuditService(AuditRepository auditRepository,
+                        EntityManager entityManager,
+                        Clock clock,
+                        PlatformTransactionManager transactionManager,
+                        String auditHmacKey,
+                        boolean isTestProfile) {
         this.auditRepository = Objects.requireNonNull(auditRepository, "auditRepository must not be null");
         this.entityManager = Objects.requireNonNull(entityManager, "entityManager must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
@@ -58,13 +70,17 @@ public class AuditService {
         if (auditHmacKey == null || auditHmacKey.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 32) {
             throw new IllegalStateException("AUDIT_HMAC_KEY configuration is missing or shorter than 32 bytes (must be at least 32 bytes)");
         }
-        this.auditHmacKey = auditHmacKey.trim();
+        String trimmedKey = auditHmacKey.trim();
+        if (!isTestProfile && DUMMY_AUDIT_HMAC_KEY.equals(trimmedKey)) {
+            throw new IllegalStateException("AUDIT_HMAC_KEY must not use the dummy example value outside the test profile");
+        }
+        this.auditHmacKey = trimmedKey;
     }
 
     public AuditService(AuditRepository auditRepository,
                         EntityManager entityManager,
                         Clock clock) {
-        this(auditRepository, entityManager, clock, new TransactionTemplate().getTransactionManager(), "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        this(auditRepository, entityManager, clock, new TransactionTemplate().getTransactionManager(), DUMMY_AUDIT_HMAC_KEY, true);
     }
 
     public String pseudonymizeEmail(String email) {

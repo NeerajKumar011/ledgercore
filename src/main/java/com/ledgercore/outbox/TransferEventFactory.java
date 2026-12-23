@@ -54,8 +54,28 @@ public class TransferEventFactory {
             long amountMinor,
             String currency,
             Instant occurredAt) {
+        return createTransferCompletedEvent(
+                UUID.randomUUID(),
+                transferId,
+                kind,
+                fromAccountId,
+                toAccountId,
+                amountMinor,
+                currency,
+                occurredAt
+        );
+    }
 
-        UUID eventId = UUID.randomUUID();
+    public OutboxEvent createTransferCompletedEvent(
+            UUID eventId,
+            UUID transferId,
+            String kind,
+            UUID fromAccountId,
+            UUID toAccountId,
+            long amountMinor,
+            String currency,
+            Instant occurredAt) {
+
         Instant eventOccurredAt = occurredAt != null ? occurredAt : Instant.now();
         String formattedOccurredAt = formatOccurredAt(eventOccurredAt);
 
