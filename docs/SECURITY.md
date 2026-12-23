@@ -7,20 +7,23 @@ This document outlines the security architecture, threat model, and protective c
 ## 1. Authentication & Authorization Architecture
 
 ### 1.1 Stateless JWT Authentication & Instant Revocation
-- **Mechanism**: OAuth2 Resource Server with JSON Web Tokens (JWT) using HMAC-SHA256 (`HS256`).
-- **Signing Key**: Sourced from the `JWT_SECRET` environment variable. The application enforces a strict **fail-fast startup check requiring at least 32 bytes (256 bits)** of entropy. Startup failure messages **never print the secret value**.
+- **Mechanism**: OAuth2 Resource Server with JSON Web Tokens (JWT) using asymmetric RSA-SHA256 (`RS256`).
+- **Signing & Verification Keys**: Loaded from PEM files configured via `JWT_PRIVATE_KEY_PATH` (PKCS#8) and `JWT_PUBLIC_KEY_PATH` (X.509). The application enforces a strict **fail-fast startup check requiring RSA keys of at least 2048 bits** (missing, unreadable, or < 2048-bit keys abort startup without printing key material). Local dev keys can be generated with `java scripts/GenerateJwtKeys.java`.
+- **JWKS Discovery**: `GET /.well-known/jwks.json` is publicly accessible and publishes ONLY the RSA public key (`kty`, `e`, `use`, `kid`, `alg`, `n`), never private key parameters. Tokens carry the matching JWK `kid` header.
 - **Claims**:
   - `iss`: Hardcoded to `ledgercore` with strict validation.
+  - `aud`: Contains `["ledgercore", "sentinelpay"]`. LedgerCore's decoder validates `aud` contains `ledgercore` and accepts only `RS256`.
   - `sub`: User ID (`UUID`).
   - `iat`: Issue timestamp (UTC).
-  - `exp`: Expiration timestamp (default: 15 minutes / 900 seconds, configurable via `ledgercore.security.jwt.expiration-minutes`).
+  - `exp`: Expiration timestamp (at most 15 minutes / 900 seconds, configurable via `ledgercore.jwt.expiration`).
   - `jti`: Unique token identifier (`UUID`) preventing replay confusion.
-  - `role`: Role of the user (`CUSTOMER` or `ADMIN`).
-  - `token_version`: Monotonically increasing session generation counter.
+  - `role`: Role of the user (`CUSTOMER`, `ANALYST`, or `ADMIN`).
+  - `ver`: Monotonically increasing session generation counter (`token_version`).
 - **Instant Revocation via `UserSecurityStateJwtAuthenticationConverter`**:
-  - Stateless JWTs cannot typically be revoked before expiration without a database lookup. LedgerCore implements a fast, index-assisted database check on every authenticated request: `(enabled, role, token_version)`.
-  - If the user has been disabled by an admin, or if `token_version` in the database exceeds the token claim (via `POST /auth/logout-all` or admin disable), the request is instantly rejected with `401 Unauthorized`.
+  - Within LedgerCore, every authenticated request performs a fast, index-assisted database check: `(enabled, role, token_version)`.
+  - If the user has been disabled by an admin, or if `token_version` in the database exceeds the token claim (via `POST /auth/logout-all`, admin disable, or admin role change), the request is instantly rejected with `401 Unauthorized`.
   - The user's database role directly overrides the token claim, guaranteeing immediate effect if roles change.
+  - **Cross-Service Limitation (SentinelPay)**: SentinelPay validates LedgerCore JWTs locally using `/.well-known/jwks.json` without querying LedgerCore's database on every request. Therefore, **SentinelPay cannot see token revocation (logout-all, user disable, or role change) until the short-lived access token expires (at most 15 minutes)**.
 - **Transport**: Authorization must be transmitted exclusively via the HTTP standard `Authorization: Bearer <token>` header. Tokens in cookies or query parameters are explicitly ignored and rejected.
 - **Cache-Control**: All authentication endpoints (`/auth/register`, `/auth/login`, `/auth/refresh`) emit `Cache-Control: no-store` to prevent intermediary caching of tokens.
 

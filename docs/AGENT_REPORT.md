@@ -1,14 +1,17 @@
 # LedgerCore Agent Report
 
 ## Current status
-Phase 5C-LC (Golden Contract Samples, Contract Tests, Demo Burst Script, Integration Runbook & Dummy AUDIT_HMAC_KEY Guard) COMPLETED & VERIFIED.
-All 202 tests passing (0 failures, 0 errors, 0 skipped). V1-V9 untouched.
+Phase 5D-LC (Asymmetric RS256 JWT, Public JWKS Endpoint, V10 ANALYST Role & Admin Role Management) COMPLETED & VERIFIED.
+All 209 tests passing (0 failures, 0 errors, 0 skipped). V1-V9 untouched.
 
 ## Open issues
-- Manual end-to-end run across LedgerCore and SentinelPay (`docs/INTEGRATION.md`) has not been executed yet.
+- Local `.env` must be updated by the user to remove `JWT_SECRET` and set `JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem` and `JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem` after running `java scripts/GenerateJwtKeys.java`.
+- SentinelPay cannot see token revocation (logout-all, disable, or role change) until the short-lived access token expires (<= 15 minutes).
 
 ## Manual actions needed from the human
-Review changes on branch `phase-5c-contract`, commit, and execute the manual end-to-end run in `docs/INTEGRATION.md`.
+1. Run `java scripts/GenerateJwtKeys.java` to create `keys/jwt-private.pem` and `keys/jwt-public.pem`.
+2. Update `.env` to remove `JWT_SECRET` and add `JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem` and `JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem`.
+3. Review changes and commit/push when ready.
 
 ## Log
 
@@ -350,4 +353,24 @@ Review changes on branch `phase-5c-contract`, commit, and execute the manual end
   [INFO] Tests run: 202, Failures: 0, Errors: 0, Skipped: 0
   [INFO] BUILD SUCCESS
   [INFO] Total time:  03:15 min
+  ```
+
+---
+
+### Entry 23: Phase 5D-LC — Asymmetric RS256 JWT, JWKS & ANALYST Role
+- **Date & Time:** 2026-12-23 17:34:15 UTC+5:30
+- **Phase:** Phase 5D-LC
+- **Status:** Complete (209 Tests Passing, 0 Failures, 0 Errors)
+- **Changes:**
+  - `JwtService` & `SecurityConfig`: Replaced HS256 with RS256 (`JWT_PRIVATE_KEY_PATH` / `JWT_PUBLIC_KEY_PATH`, >= 2048-bit RSA check, <= 15m expiration check, `iss=ledgercore`, `aud=["ledgercore","sentinelpay"]`, stable JWK thumbprint `kid`, `SignatureAlgorithm.RS256` + timestamp/issuer/audience validators). Kept per-request `token_version`/`enabled`/DB `role` check.
+  - `JwksController`: Public `GET /.well-known/jwks.json` returning only the public RSA JWK (`kty`, `e`, `use`, `kid`, `alg`, `n`).
+  - `scripts/GenerateJwtKeys.java` & `.gitignore`: Generates 2048-bit RSA PEM pair into `keys/`, refusing to overwrite; `keys/` and `*.pem` ignored.
+  - `V10__analyst_role.sql`, `Role`, `UserRepository`, `AuthService`, `AdminUserController`, `ChangeUserRoleRequest`, `AccountOwnershipPolicy`, `AccountController`: Added `ANALYST` role, `PUT /api/v1/admin/users/{id}/role` (between `CUSTOMER` and `ANALYST` only, bumps `token_version`, audited as `USER_ROLE_CHANGED`), and denied `ANALYST` on other users' accounts, deposits, and admin endpoints.
+  - `.env.example`, `application.properties`, `docs/API.md`, `docs/SECURITY.md`, `docs/INTEGRATION.md`: Removed `JWT_SECRET`, documented RS256/JWKS/ANALYST and SentinelPay revocation window.
+  - `TestcontainersConfiguration`, `JwtSecretStartupFailureTest`, `AuthSecurityIntegrationTest`, `JwksAndAnalystIntegrationTest`: Adapted for RS256 with temporary test keys and added tests for HS256 public-key confusion, wrong audience, JWKS public-only fields, role change revocation/audit, and ANALYST restrictions.
+- **Verification (`.\mvnw.cmd test` WITHOUT `JAVA_TOOL_OPTIONS`):**
+  ```text
+  [INFO] Tests run: 209, Failures: 0, Errors: 0, Skipped: 0
+  [INFO] BUILD SUCCESS
+  [INFO] Total time:  04:10 min
   ```

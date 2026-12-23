@@ -117,6 +117,10 @@ public class AccountOwnershipPolicy {
             return;
         }
 
+        if ("ANALYST".equalsIgnoreCase(caller.role())) {
+            throw new AccessDeniedException("ANALYST role is not permitted to perform deposits");
+        }
+
         if (!selfServiceEnabled) {
             throw new AccessDeniedException("Deposits require ADMIN role unless self-service deposits are enabled");
         }

@@ -79,6 +79,9 @@ public class AccountController {
             Authentication authentication) {
         AuthenticatedUser caller = AuthenticatedUser.from(authentication);
         if (body.initialDepositMinor() != null && body.initialDepositMinor() > 0) {
+            if ("ANALYST".equalsIgnoreCase(caller.role())) {
+                throw new AccessDeniedException("ANALYST role is not permitted to perform deposits");
+            }
             if (!caller.isAdmin() && !selfServiceDepositsEnabled) {
                 throw new AccessDeniedException("Initial deposit requires ADMIN role unless self-service deposits are enabled");
             }

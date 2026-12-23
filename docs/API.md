@@ -1,7 +1,7 @@
 # LedgerCore REST API Specification (Phase 4B: Refresh Tokens, Revocation & Security Hardening)
 
 > [!NOTE]
-> **AUTHENTICATION ENABLED**: All endpoints outside the public whitelist require a valid JSON Web Token (JWT) passed in the `Authorization: Bearer <token>` header. Public endpoints are `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, and `GET /actuator/health`.
+> **AUTHENTICATION ENABLED**: All endpoints outside the public whitelist require a valid JSON Web Token (JWT) passed in the `Authorization: Bearer <token>` header. Public endpoints are `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, `GET /.well-known/jwks.json`, and `GET /actuator/health`.
 
 ---
 
@@ -14,7 +14,8 @@
 - **Currency Code**: 3-character uppercase ISO 4217 standard matching `^[A-Z]{3}$`.
 - **Idempotency Scoping**: The required `Idempotency-Key` header (`^[\x21-\x7E]{1,128}$`) is scoped per user. The server calculates an internal 64-character hex key = `SHA-256(callerUserId + "|" + clientKey)`. The raw client key is never stored in the database. This guarantees that multiple users can safely send identical client keys (e.g. `KEY-1`) without collision or cross-tenant conflict. Replays and 409 conflicts are strictly isolated to the caller who initiated the original key.
 - **Request Tracing**: All requests accept or auto-assign an `X-Request-Id` header (validated against `^[A-Za-z0-9._-]{1,64}$` to prevent log injection), included in the mapped MDC context, echoed back on every HTTP response header, and attached to error problem details.
-- **Authentication**: JWT HS256 Bearer tokens with 15-minute TTL. Per-request security verification validates caller status against database: disabled users and tokens with outdated `token_version` are instantly rejected (`401 Unauthorized`).
+- **Authentication**: JWT RS256 Bearer tokens (`iss=ledgercore`, `aud=["ledgercore","sentinelpay"]`, `kid` matching `GET /.well-known/jwks.json`) with up to 15-minute TTL. Per-request security verification validates caller status against database: disabled users and tokens with outdated `token_version` are instantly rejected (`401 Unauthorized`).
+- **Roles**: `CUSTOMER`, `ANALYST`, and `ADMIN`. Admins can switch non-admin users between `CUSTOMER` and `ANALYST` via `PUT /api/v1/admin/users/{id}/role` (never to or from `ADMIN`), which bumps `token_version` and audits `USER_ROLE_CHANGED`. `ANALYST` has no access to other users' accounts, deposits, or `/api/v1/admin/**` endpoints.
 - **Refresh Tokens & Rotation**: 32-byte cryptographically random opaque tokens (SHA-256 hashed in database). 7-day TTL (`ledgercore.security.refresh-token-ttl`). Every refresh operation rotates the token within its family. Reuse of an already-used or revoked refresh token triggers theft detection, instantly revoking the entire token family.
 - **Rate Limiting**: In-memory, bounded-memory per-IP rate limiter executing early in the filter chain before any BCrypt hashing. Limits: 10 requests/min for `/auth/login`, 5 requests/min for `/auth/register`, 20 requests/min for `/auth/refresh`. Evaluates `request.getRemoteAddr()` only (`X-Forwarded-For` is ignored to prevent client spoofing). Returns `429 Too Many Requests` with a standard `Retry-After` header.
 - **Payload Size Limitation**: Requests with request bodies exceeding 16 KB (16,384 bytes) are rejected early with `413 Payload Too Large` ProblemDetail.
