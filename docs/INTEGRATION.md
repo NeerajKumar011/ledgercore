@@ -9,6 +9,7 @@
 
 - **Golden Contract Samples**: `docs/samples/transfer-completed-transfer.json` and `docs/samples/transfer-completed-deposit.json` define the `TransferCompleted` (`schemaVersion: 1`) JSON schema published to Kafka topic `ledgercore.transfers.v1`.
 - **SHA-256 Checksums**: `docs/samples/CHECKSUMS.txt`.
+- **JWT Keys & JWKS (Phase 5D-LC)**: Before starting LedgerCore, generate local RS256 keys once with `java scripts/GenerateJwtKeys.java` (writes `keys/jwt-private.pem` and `keys/jwt-public.pem`; configure `JWT_PRIVATE_KEY_PATH` and `JWT_PUBLIC_KEY_PATH` in `.env`). LedgerCore exposes the public key at `GET http://127.0.0.1:8081/.well-known/jwks.json` and issues RS256 tokens with `iss=ledgercore` and `aud=["ledgercore","sentinelpay"]`.
 - **Rate-Limit Behavior for Demo**: `RateLimitingFilter` allows 5 `POST /api/v1/auth/register` and 10 `POST /api/v1/auth/login` requests per minute per IP. `scripts/demo-burst.ps1` performs 2 registrations and 3 logins per run, which stays under the default limits (do not run it more than twice inside 60 seconds).
 
 ---

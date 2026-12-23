@@ -54,4 +54,8 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     @Modifying
     @Query("UPDATE User u SET u.enabled = true, u.updatedAt = :now WHERE u.id = :userId")
     int enableUser(@Param("userId") UUID userId, @Param("now") Instant now);
+
+    @Modifying
+    @Query("UPDATE User u SET u.role = :role, u.tokenVersion = u.tokenVersion + 1, u.updatedAt = :now WHERE u.id = :userId")
+    int updateRoleAndIncrementTokenVersion(@Param("userId") UUID userId, @Param("role") Role role, @Param("now") Instant now);
 }

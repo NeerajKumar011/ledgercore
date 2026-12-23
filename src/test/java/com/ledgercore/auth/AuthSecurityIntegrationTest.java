@@ -373,19 +373,19 @@ class AuthSecurityIntegrationTest {
     @Test
     @DisplayName("JWT: expired token -> 401 ProblemDetail + WWW-Authenticate: Bearer")
     void jwt_expiredToken() throws Exception {
-        // Generate expired token
-        byte[] secret = jwtService.getSecretBytes();
         SignedJWT jwt = new SignedJWT(
-                new JWSHeader(JWSAlgorithm.HS256),
+                new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(jwtService.getKeyId()).build(),
                 new JWTClaimsSet.Builder()
                         .issuer("ledgercore")
+                        .audience(JwtService.AUDIENCES)
                         .subject(UUID.randomUUID().toString())
                         .claim("role", "CUSTOMER")
+                        .claim("ver", 0)
                         .issueTime(new Date(System.currentTimeMillis() - 7200_000))
                         .expirationTime(new Date(System.currentTimeMillis() - 3600_000))
                         .build()
         );
-        jwt.sign(new MACSigner(secret));
+        jwt.sign(new com.nimbusds.jose.crypto.RSASSASigner(TestcontainersConfiguration.getTestJwtPrivateKey()));
         String expiredToken = jwt.serialize();
 
         SimpleResponse res = getWithAuth("/api/v1/accounts", expiredToken);
@@ -396,18 +396,23 @@ class AuthSecurityIntegrationTest {
     @Test
     @DisplayName("JWT: wrong signature -> 401")
     void jwt_wrongSignature() throws Exception {
-        byte[] wrongSecret = "wrong-secret-key-that-is-at-least-32-bytes-long!".getBytes(StandardCharsets.UTF_8);
+        java.security.KeyPairGenerator kpg = java.security.KeyPairGenerator.getInstance("RSA");
+        kpg.initialize(2048);
+        java.security.KeyPair wrongPair = kpg.generateKeyPair();
+
         SignedJWT jwt = new SignedJWT(
-                new JWSHeader(JWSAlgorithm.HS256),
+                new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(jwtService.getKeyId()).build(),
                 new JWTClaimsSet.Builder()
                         .issuer("ledgercore")
+                        .audience(JwtService.AUDIENCES)
                         .subject(UUID.randomUUID().toString())
                         .claim("role", "CUSTOMER")
+                        .claim("ver", 0)
                         .issueTime(new Date())
                         .expirationTime(new Date(System.currentTimeMillis() + 900_000))
                         .build()
         );
-        jwt.sign(new MACSigner(wrongSecret));
+        jwt.sign(new com.nimbusds.jose.crypto.RSASSASigner((java.security.interfaces.RSAPrivateKey) wrongPair.getPrivate()));
         String tamperedToken = jwt.serialize();
 
         SimpleResponse res = getWithAuth("/api/v1/accounts", tamperedToken);
@@ -417,21 +422,67 @@ class AuthSecurityIntegrationTest {
     @Test
     @DisplayName("JWT: wrong issuer -> 401")
     void jwt_wrongIssuer() throws Exception {
-        byte[] secret = jwtService.getSecretBytes();
         SignedJWT jwt = new SignedJWT(
-                new JWSHeader(JWSAlgorithm.HS256),
+                new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(jwtService.getKeyId()).build(),
                 new JWTClaimsSet.Builder()
                         .issuer("evil-issuer")
+                        .audience(JwtService.AUDIENCES)
                         .subject(UUID.randomUUID().toString())
                         .claim("role", "CUSTOMER")
+                        .claim("ver", 0)
                         .issueTime(new Date())
                         .expirationTime(new Date(System.currentTimeMillis() + 900_000))
                         .build()
         );
-        jwt.sign(new MACSigner(secret));
+        jwt.sign(new com.nimbusds.jose.crypto.RSASSASigner(TestcontainersConfiguration.getTestJwtPrivateKey()));
         String badIssuerToken = jwt.serialize();
 
         SimpleResponse res = getWithAuth("/api/v1/accounts", badIssuerToken);
+        assertThat(res.status()).isEqualTo(401);
+    }
+
+    @Test
+    @DisplayName("JWT: wrong audience -> 401")
+    void jwt_wrongAudience() throws Exception {
+        AuthTestHelper.TestUser customer = authHelper.createCustomer("wrong-aud");
+        SignedJWT jwt = new SignedJWT(
+                new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(jwtService.getKeyId()).build(),
+                new JWTClaimsSet.Builder()
+                        .issuer("ledgercore")
+                        .audience("other-service")
+                        .subject(customer.user().getId().toString())
+                        .claim("role", "CUSTOMER")
+                        .claim("ver", 0)
+                        .issueTime(new Date())
+                        .expirationTime(new Date(System.currentTimeMillis() + 900_000))
+                        .build()
+        );
+        jwt.sign(new com.nimbusds.jose.crypto.RSASSASigner(TestcontainersConfiguration.getTestJwtPrivateKey()));
+
+        SimpleResponse res = getWithAuth("/api/v1/accounts", jwt.serialize());
+        assertThat(res.status()).isEqualTo(401);
+    }
+
+    @Test
+    @DisplayName("JWT: HS256 token signed with public key DER bytes -> 401 (key confusion rejected)")
+    void jwt_hs256SignedWithPublicKeyRejected() throws Exception {
+        AuthTestHelper.TestUser customer = authHelper.createCustomer("hs256-confusion");
+        byte[] publicKeyBytes = jwtService.getPublicKey().getEncoded();
+        SignedJWT jwt = new SignedJWT(
+                new JWSHeader(JWSAlgorithm.HS256),
+                new JWTClaimsSet.Builder()
+                        .issuer("ledgercore")
+                        .audience(JwtService.AUDIENCES)
+                        .subject(customer.user().getId().toString())
+                        .claim("role", "ADMIN")
+                        .claim("ver", 0)
+                        .issueTime(new Date())
+                        .expirationTime(new Date(System.currentTimeMillis() + 900_000))
+                        .build()
+        );
+        jwt.sign(new MACSigner(publicKeyBytes));
+
+        SimpleResponse res = getWithAuth("/api/v1/accounts", jwt.serialize());
         assertThat(res.status()).isEqualTo(401);
     }
 
@@ -501,9 +552,12 @@ class AuthSecurityIntegrationTest {
                     .isEqualTo(401);
         }
 
-        // Public endpoint returns 200
+        // Public endpoints return 200
         SimpleResponse healthRes = get("/actuator/health", null);
         assertThat(healthRes.status()).isEqualTo(200);
+
+        SimpleResponse jwksRes = get("/.well-known/jwks.json", null);
+        assertThat(jwksRes.status()).isEqualTo(200);
     }
 
     @Test

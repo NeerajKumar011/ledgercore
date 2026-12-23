@@ -4,6 +4,7 @@ import com.ledgercore.api.error.InvalidRequestException;
 import com.ledgercore.security.AuthenticatedUser;
 import com.ledgercore.security.JwtService;
 import com.ledgercore.security.PasswordPolicy;
+import com.ledgercore.user.Role;
 import com.ledgercore.user.User;
 import com.ledgercore.user.UserNotFoundException;
 import com.ledgercore.user.UserRepository;
@@ -380,6 +381,31 @@ public class AuthService {
                     caller != null ? caller.userId() : null,
                     caller != null ? caller.role() : null,
                     "USER", targetUserId.toString(), null
+            );
+        });
+    }
+
+    public void changeUserRole(UUID targetUserId, Role newRole, AuthenticatedUser caller) {
+        Objects.requireNonNull(targetUserId, "targetUserId must not be null");
+        Objects.requireNonNull(caller, "caller must not be null");
+        if (newRole != Role.CUSTOMER && newRole != Role.ANALYST) {
+            throw new InvalidRequestException("Role can only be changed between CUSTOMER and ANALYST");
+        }
+        Instant now = clock.instant();
+
+        transactionTemplate.executeWithoutResult(status -> {
+            User user = userRepository.findById(targetUserId)
+                    .orElseThrow(() -> new UserNotFoundException(targetUserId));
+            if (user.getRole() == Role.ADMIN) {
+                throw new InvalidRequestException("Cannot change role of an ADMIN user");
+            }
+            Role oldRole = user.getRole();
+            userRepository.updateRoleAndIncrementTokenVersion(targetUserId, newRole, now);
+            auditService.recordAdmin(
+                    "USER_ROLE_CHANGED", "SUCCESS",
+                    caller.userId(), caller.role(),
+                    "USER", targetUserId.toString(),
+                    "{\"oldRole\":\"" + oldRole.name() + "\",\"newRole\":\"" + newRole.name() + "\"}"
             );
         });
     }

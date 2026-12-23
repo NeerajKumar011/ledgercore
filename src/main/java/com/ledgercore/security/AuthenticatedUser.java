@@ -19,7 +19,12 @@ public record AuthenticatedUser(UUID userId, String role) {
         if (auth instanceof JwtAuthenticationToken jwtAuth) {
             Jwt jwt = jwtAuth.getToken();
             UUID id = UUID.fromString(jwt.getSubject());
-            String role = jwt.getClaimAsString("role");
+            String role = auth.getAuthorities().stream()
+                    .map(a -> a.getAuthority())
+                    .filter(a -> a != null && a.startsWith("ROLE_"))
+                    .map(a -> a.substring("ROLE_".length()))
+                    .findFirst()
+                    .orElseGet(() -> jwt.getClaimAsString("role"));
             return new AuthenticatedUser(id, role);
         }
         throw new IllegalStateException("Authentication is not a JwtAuthenticationToken: " + auth);
