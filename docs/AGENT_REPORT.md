@@ -1,8 +1,8 @@
 # LedgerCore Agent Report
 
 ## Current status
-Phase 5F-LC-FIX (Transient DB Infinite Exponential Backoff, >4x Retry Test & Clean Surefire Exit) COMPLETED & VERIFIED.
-All 217 tests passing (0 failures, 0 errors, 0 skipped). V1-V11 untouched.
+Phase 6A (GitHub Actions CI, Throwaway Test Secrets, mvnw LF/Exec Prep & README Badge) COMPLETED & VERIFIED LOCALLY.
+All 217 tests passing locally; no-.env simulation (4/4) passing. V1-V11 untouched.
 
 ## Open issues
 - Local `.env` must be updated by the user to remove `JWT_SECRET` and set `JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem` and `JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem` after running `java scripts/GenerateJwtKeys.java`.
@@ -233,4 +233,21 @@ All 217 tests passing (0 failures, 0 errors, 0 skipped). V1-V11 untouched.
   [INFO] Tests run: 217, Failures: 0, Errors: 0, Skipped: 0
   [INFO] BUILD SUCCESS
   [INFO] Total time:  03:35 min
+  ```
+
+---
+
+### Entry 26: Phase 6A — GitHub Actions CI
+- **Date & Time:** 2026-12-26 00:03:36 UTC+5:30
+- **Phase:** Phase 6A
+- **Status:** Complete locally (awaiting push for remote GitHub Actions verification)
+- **Changes:**
+  - `.github/workflows/ci.yml`: Runs `./mvnw -B test` on `ubuntu-latest` with Temurin 25 and Maven cache on `push` to `main` and `pull_request` (no `dashboard/` exists in repo).
+  - `TestcontainersConfiguration`: Generates a throwaway 32-byte `AUDIT_HMAC_KEY` alongside temporary 2048-bit RSA keys so tests pass without `.env` or `keys/`.
+  - `.gitattributes` & `README.md`: Enforced `mvnw text eol=lf` (`mvnw` verified 0 CRLF, mode `100644`) and added CI badge.
+  - `docs/phases/6A_LOG.md`: Phase log with manual steps (`git update-index --chmod=+x mvnw`).
+- **Verification (`-Dspring.config.import=` no-`.env` simulation):**
+  ```text
+  [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
+  [INFO] BUILD SUCCESS
   ```

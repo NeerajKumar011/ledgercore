@@ -12,9 +12,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.SecureRandom;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Base64;
+import java.util.HexFormat;
 
 @TestConfiguration(proxyBeanMethods = false)
 public class TestcontainersConfiguration {
@@ -47,6 +49,11 @@ public class TestcontainersConfiguration {
 
 			System.setProperty("ledgercore.jwt.private-key-path", privPath.toAbsolutePath().toString());
 			System.setProperty("ledgercore.jwt.public-key-path", pubPath.toAbsolutePath().toString());
+
+			byte[] hmacBytes = new byte[32];
+			new SecureRandom().nextBytes(hmacBytes);
+			System.setProperty("ledgercore.audit.hmac-key", HexFormat.of().formatHex(hmacBytes));
+
 			System.setProperty("spring.kafka.producer.properties.request.timeout.ms", "1000");
 			System.setProperty("spring.kafka.producer.properties.delivery.timeout.ms", "2000");
 			System.setProperty("spring.lifecycle.timeout-per-shutdown-phase", "2s");
