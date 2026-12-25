@@ -47,6 +47,9 @@ public class TestcontainersConfiguration {
 
 			System.setProperty("ledgercore.jwt.private-key-path", privPath.toAbsolutePath().toString());
 			System.setProperty("ledgercore.jwt.public-key-path", pubPath.toAbsolutePath().toString());
+			System.setProperty("spring.kafka.producer.properties.request.timeout.ms", "1000");
+			System.setProperty("spring.kafka.producer.properties.delivery.timeout.ms", "2000");
+			System.setProperty("spring.lifecycle.timeout-per-shutdown-phase", "2s");
 		} catch (Exception e) {
 			throw new IllegalStateException("Failed to initialize temporary test RSA keys", e);
 		}
@@ -67,19 +70,21 @@ public class TestcontainersConfiguration {
 		return TEST_JWT_PUBLIC_KEY;
 	}
 
-	@Bean
+	@Bean(destroyMethod = "")
 	@ServiceConnection
 	PostgreSQLContainer postgresContainer() {
 		// Pin to same major version as docker-compose.yml (postgres:18).
-		// Shared singleton across all Spring test contexts avoids starting
-		// multiple Docker containers, saving significant total test execution time.
+		// Shared singleton across all Spring test contexts; destroyMethod="" prevents
+		// closing the shared container while other cached Spring contexts are shutting down
+		// (Ryuk cleans it up on JVM exit).
 		return POSTGRES;
 	}
 
-	@Bean
+	@Bean(destroyMethod = "")
 	@ServiceConnection
 	KafkaContainer kafkaContainer() {
 		// Pin to same major version as docker-compose.yml (apache/kafka:3.8.0).
+		// destroyMethod="" keeps the shared broker alive during context shutdown hooks.
 		return KAFKA;
 	}
 

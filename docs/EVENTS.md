@@ -125,6 +125,15 @@ Downstream consumers **MUST** implement idempotency:
 - In `docker-compose.yml`, the Kafka container mounts a dedicated named volume `kafka_data:/var/lib/kafka/data`.
 - This ensures topic partitions, committed consumer group offsets, and message logs survive container stop and restart cycles without data loss.
 
+---
+
+## 6. Inbound Decision Events (`sentinelpay.decisions.v1`)
+
+LedgerCore consumes `AlertBlocked` (`schemaVersion: 1`) events from `sentinelpay.decisions.v1` using consumer group `ledgercore-freeze` (`ledgercore.freeze.enabled`, default `true`):
+- **Idempotency**: Inserts `eventId` into `processed_decision_events` (`V11__processed_decision_events.sql`) inside the same transaction as the account freeze (`ON CONFLICT (event_id) DO NOTHING`).
+- **Freeze Rules**: Locks account with `findByIdForUpdate`; freezes only `kind=CUSTOMER` and `status=ACTIVE` accounts; `SYSTEM`, `FROZEN`, and `CLOSED` accounts are logged no-ops. Audits `ACCOUNT_FROZEN` in the same transaction (account lock first, audit lock last).
+- **DLT & Retries**: Malformed JSON, unsupported `schemaVersion`/`eventType`, invalid UUIDs, or unknown accounts are routed immediately to `sentinelpay.decisions.v1.dlt`. Transient database errors retry with backoff (`FixedBackOff(500ms, 3)`) before DLT recovery; offsets commit only after the transaction succeeds.
+
 
 LedgerCore strictly adheres to backward and forward compatibility rules for all published events:
 

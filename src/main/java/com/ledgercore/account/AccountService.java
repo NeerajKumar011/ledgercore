@@ -160,4 +160,42 @@ public class AccountService {
         );
         return result;
     }
+
+    /**
+     * Unfreezes a FROZEN customer account (admin action), auditing ACCOUNT_UNFROZEN.
+     *
+     * @throws AccountNotFoundException if the account does not exist or is a SYSTEM account
+     * @throws AccountNotFrozenException if the account is not currently FROZEN
+     */
+    public Account unfreezeAccount(UUID accountId, com.ledgercore.security.AuthenticatedUser caller) {
+        Objects.requireNonNull(accountId, "accountId must not be null");
+        Objects.requireNonNull(caller, "caller must not be null");
+
+        Account account = accountRepository.findByIdForUpdate(accountId)
+                .orElseThrow(() -> new AccountNotFoundException(accountId));
+
+        if (account.getKind() == AccountKind.SYSTEM) {
+            throw new AccountNotFoundException(accountId);
+        }
+
+        if (account.getStatus() != AccountStatus.FROZEN) {
+            throw new AccountNotFrozenException(
+                    "Account " + accountId + " cannot be unfrozen because its status is " + account.getStatus());
+        }
+
+        account.reactivate();
+        Account saved = accountRepository.save(account);
+
+        auditService.recordAdmin(
+                "ACCOUNT_UNFROZEN",
+                "SUCCESS",
+                caller.userId(),
+                caller.role(),
+                "ACCOUNT",
+                saved.getId().toString(),
+                null
+        );
+
+        return saved;
+    }
 }
