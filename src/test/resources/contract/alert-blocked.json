@@ -1,0 +1,11 @@
+{
+  "eventId": "a2e46c63-c150-3e78-a8c1-e56529d95dd7",
+  "schemaVersion": 1,
+  "eventType": "AlertBlocked",
+  "alertId": "c8ee5080-c345-35b5-bab2-fe5c11fa2593",
+  "transferId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+  "accountId": "33333333-3333-4333-8333-333333333333",
+  "decidedBy": "analyst-1",
+  "decidedByRole": "ANALYST",
+  "decidedAt": "2026-12-23T10:15:30Z"
+}

@@ -192,6 +192,12 @@ public class GlobalExceptionHandler {
         return toResponse(problem);
     }
 
+    @ExceptionHandler(com.ledgercore.account.AccountNotFrozenException.class)
+    public ResponseEntity<ProblemDetail> handleAccountNotFrozen(com.ledgercore.account.AccountNotFrozenException ex, HttpServletRequest request) {
+        ProblemDetail problem = createProblemDetail(HttpStatus.CONFLICT, "Account Not Frozen", ex.getMessage(), request);
+        return toResponse(problem);
+    }
+
     // ── 405 Method Not Allowed ────────────────────────────────────────────────
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)

@@ -122,6 +122,13 @@ The filter chain executes defensive filters in strict priority order before any 
 
 ---
 
+## 1.6 Inbound Kafka Decision Security (`sentinelpay.decisions.v1`)
+
+- **Local Unauthenticated Kafka Risk**: The local development Kafka broker (`docker-compose.yml`) runs `PLAINTEXT` without SASL/mTLS authentication or topic ACLs. **Anyone who can write to the unauthenticated local Kafka broker can publish `AlertBlocked` messages to `sentinelpay.decisions.v1` and freeze customer accounts** (though `SYSTEM` accounts cannot be frozen, and admin unfreeze is audited).
+- **Production Requirement**: Production deployments MUST enable Kafka authentication (mTLS or SASL_SSL) and topic ACLs restricting `WRITE` on `sentinelpay.decisions.v1` exclusively to the SentinelPay service identity.
+
+---
+
 ## 2. Event Payload Security & Broker Access Control
 
 With the introduction of the Transactional Outbox and Kafka event publishing (Phase 5, Step A), domain events are broadcast outside the transactional boundary.
