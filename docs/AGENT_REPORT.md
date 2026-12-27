@@ -1,8 +1,8 @@
 # LedgerCore Agent Report
 
 ## Current status
-Phase 6A (GitHub Actions CI, Throwaway Test Secrets, mvnw LF/Exec Prep & README Badge) COMPLETED & VERIFIED LOCALLY.
-All 217 tests passing locally; no-.env simulation (4/4) passing. V1-V11 untouched.
+Phase 6A-FIX (DynamicPropertyRegistrar, Context Cache Bound, Clean Shutdown & Order-Independent Tests) COMPLETED & VERIFIED.
+All 217 tests passing across default, reversealphabetical, and random orders (0 failures, 0 errors, 0 skipped; clean JVM exit). V1-V11 untouched.
 
 ## Open issues
 - Local `.env` must be updated by the user to remove `JWT_SECRET` and set `JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem` and `JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem` after running `java scripts/GenerateJwtKeys.java`.
@@ -251,3 +251,20 @@ All 217 tests passing locally; no-.env simulation (4/4) passing. V1-V11 untouche
   [INFO] Tests run: 4, Failures: 0, Errors: 0, Skipped: 0
   [INFO] BUILD SUCCESS
   ```
+
+---
+
+### Entry 27: Phase 6A-FIX — Testcontainers Lifecycle, Context Cache Bound & Order-Independent CI
+- **Date & Time:** 2026-12-27 09:14:01+05:30
+- **Phase:** Phase 6A-FIX
+- **Status:** Complete (217/217 passing in default, reversealphabetical, and random orders; clean JVM exit)
+- **Changes:**
+  - `TestcontainersConfiguration`: Replaced `@ServiceConnection` container beans with `DynamicPropertyRegistrar` (`spring.datasource.*`, `spring.kafka.bootstrap-servers`) so Spring context close/eviction never stops shared containers (only Ryuk stops them on exit); bounded scheduler/Kafka shutdown timeouts.
+  - `pom.xml`: Added `-Dspring.test.context.cache.maxSize=4` in Surefire `argLine` to prevent `FATAL: sorry, too many clients already`.
+  - `KafkaConfig`: Set `shutdownTimeout(2000L)` on `freezeKafkaListenerContainerFactory`.
+  - `TransactionalOutboxKafkaIntegrationTest`: Used `TestcontainersConfiguration.getSharedKafka()` and drained `pollRecords` to topic tail so prior tests' events don't mask new events.
+  - `docs/phases/6A_FIX_LOG.md`: Added phase log.
+- **Verification (`.\mvnw.cmd test` WITHOUT `JAVA_TOOL_OPTIONS`):**
+  - Default: `Tests run: 217, Failures: 0, Errors: 0, Skipped: 0` (`03:28 min`)
+  - Reverse alphabetical: `Tests run: 217, Failures: 0, Errors: 0, Skipped: 0` (`03:23 min`)
+  - Random (seed `1064137209731800`): `Tests run: 217, Failures: 0, Errors: 0, Skipped: 0` (`03:17 min`)

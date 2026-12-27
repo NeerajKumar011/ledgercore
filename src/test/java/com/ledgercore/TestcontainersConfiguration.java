@@ -1,8 +1,8 @@
 package com.ledgercore;
 
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
+import org.springframework.test.context.DynamicPropertyRegistrar;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
@@ -57,6 +57,9 @@ public class TestcontainersConfiguration {
 			System.setProperty("spring.kafka.producer.properties.request.timeout.ms", "1000");
 			System.setProperty("spring.kafka.producer.properties.delivery.timeout.ms", "2000");
 			System.setProperty("spring.lifecycle.timeout-per-shutdown-phase", "2s");
+			System.setProperty("spring.task.scheduling.shutdown.await-termination", "true");
+			System.setProperty("spring.task.scheduling.shutdown.await-termination-period", "2s");
+			System.setProperty("spring.test.context.cache.maxSize", "4");
 		} catch (Exception e) {
 			throw new IllegalStateException("Failed to initialize temporary test RSA keys", e);
 		}
@@ -77,22 +80,17 @@ public class TestcontainersConfiguration {
 		return TEST_JWT_PUBLIC_KEY;
 	}
 
-	@Bean(destroyMethod = "")
-	@ServiceConnection
-	PostgreSQLContainer postgresContainer() {
-		// Pin to same major version as docker-compose.yml (postgres:18).
-		// Shared singleton across all Spring test contexts; destroyMethod="" prevents
-		// closing the shared container while other cached Spring contexts are shutting down
-		// (Ryuk cleans it up on JVM exit).
-		return POSTGRES;
-	}
-
-	@Bean(destroyMethod = "")
-	@ServiceConnection
-	KafkaContainer kafkaContainer() {
-		// Pin to same major version as docker-compose.yml (apache/kafka:3.8.0).
-		// destroyMethod="" keeps the shared broker alive during context shutdown hooks.
-		return KAFKA;
+	@Bean
+	DynamicPropertyRegistrar testcontainersProperties() {
+		// Supply datasource and Kafka properties via DynamicPropertyRegistrar instead of
+		// @ServiceConnection container beans, so Spring context close/eviction never stops
+		// the shared static containers; only Testcontainers Ryuk stops them on JVM exit.
+		return registry -> {
+			registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+			registry.add("spring.datasource.username", POSTGRES::getUsername);
+			registry.add("spring.datasource.password", POSTGRES::getPassword);
+			registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
+		};
 	}
 
 	public static KafkaContainer getSharedKafka() {

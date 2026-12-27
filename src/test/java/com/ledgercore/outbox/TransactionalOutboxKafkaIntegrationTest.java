@@ -78,8 +78,7 @@ class TransactionalOutboxKafkaIntegrationTest {
     @Autowired
     private PlatformTransactionManager transactionManager;
 
-    @Autowired
-    private KafkaContainer kafkaContainer;
+    private final KafkaContainer kafkaContainer = TestcontainersConfiguration.getSharedKafka();
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -114,10 +113,13 @@ class TransactionalOutboxKafkaIntegrationTest {
     private List<ConsumerRecord<String, String>> pollRecords(KafkaConsumer<String, String> consumer, int expectedCount, Duration timeout) {
         List<ConsumerRecord<String, String>> records = new ArrayList<>();
         long deadline = System.currentTimeMillis() + timeout.toMillis();
-        while (records.size() < expectedCount && System.currentTimeMillis() < deadline) {
+        while (System.currentTimeMillis() < deadline) {
             ConsumerRecords<String, String> polled = consumer.poll(Duration.ofMillis(200));
             for (ConsumerRecord<String, String> r : polled) {
                 records.add(r);
+            }
+            if (polled.isEmpty() && records.size() >= expectedCount) {
+                break;
             }
         }
         return records;
