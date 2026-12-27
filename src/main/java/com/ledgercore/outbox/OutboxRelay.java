@@ -1,5 +1,7 @@
 package com.ledgercore.outbox;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,6 +42,7 @@ public class OutboxRelay {
     private final Clock clock;
     private final boolean enabled;
     private final int maxAttempts;
+    private final MeterRegistry meterRegistry;
 
     // Test hook to inject failure immediately after Kafka send before published_at is recorded
     private volatile Runnable postKafkaSendHook;
@@ -50,13 +53,24 @@ public class OutboxRelay {
                        TransactionTemplate transactionTemplate,
                        Clock clock,
                        @Value("${ledgercore.outbox.enabled:true}") boolean enabled,
-                       @Value("${ledgercore.outbox.max-attempts:10}") int maxAttempts) {
+                       @Value("${ledgercore.outbox.max-attempts:10}") int maxAttempts,
+                       MeterRegistry meterRegistry) {
         this.outboxEventRepository = outboxEventRepository;
         this.kafkaTemplate = kafkaTemplate;
         this.transactionTemplate = transactionTemplate;
         this.clock = clock;
         this.enabled = enabled;
         this.maxAttempts = maxAttempts;
+        this.meterRegistry = meterRegistry;
+    }
+
+    public OutboxRelay(OutboxEventRepository outboxEventRepository,
+                       KafkaTemplate<String, String> kafkaTemplate,
+                       TransactionTemplate transactionTemplate,
+                       Clock clock,
+                       boolean enabled,
+                       int maxAttempts) {
+        this(outboxEventRepository, kafkaTemplate, transactionTemplate, clock, enabled, maxAttempts, new SimpleMeterRegistry());
     }
 
     public OutboxRelay(OutboxEventRepository outboxEventRepository,
@@ -64,7 +78,7 @@ public class OutboxRelay {
                        TransactionTemplate transactionTemplate,
                        Clock clock,
                        boolean enabled) {
-        this(outboxEventRepository, kafkaTemplate, transactionTemplate, clock, enabled, 10);
+        this(outboxEventRepository, kafkaTemplate, transactionTemplate, clock, enabled, 10, new SimpleMeterRegistry());
     }
 
     public void setPostKafkaSendHook(Runnable postKafkaSendHook) {
@@ -106,6 +120,7 @@ public class OutboxRelay {
                         Instant now = clock.instant();
                         event.setPublishedAt(now);
                         outboxEventRepository.save(event);
+                        meterRegistry.counter("ledgercore.outbox.published.total").increment();
                         count++;
                     } catch (Exception ex) {
                         String sanitizedError = sanitizeError(ex.getMessage());
@@ -115,6 +130,7 @@ public class OutboxRelay {
                         if (nextAttempts >= maxAttempts) {
                             event.setQuarantinedAt(clock.instant());
                             outboxEventRepository.save(event);
+                            meterRegistry.counter("ledgercore.outbox.quarantined.total").increment();
                             log.error("Outbox event quarantined after reaching max attempts: eventId={}", event.getId());
                             // Skip poison event so the batch does not stall
                             continue;
