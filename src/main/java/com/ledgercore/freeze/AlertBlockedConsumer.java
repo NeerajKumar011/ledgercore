@@ -7,6 +7,7 @@ import com.ledgercore.account.AccountStatus;
 import com.ledgercore.audit.AuditService;
 import com.ledgercore.outbox.KafkaConfig;
 import com.ledgercore.transfer.AccountNotFoundException;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
@@ -36,6 +37,7 @@ public class AlertBlockedConsumer {
     private final AuditService auditService;
     private final TransactionTemplate transactionTemplate;
     private final Clock clock;
+    private final MeterRegistry meterRegistry;
 
     public AlertBlockedConsumer(
             ObjectMapper objectMapper,
@@ -43,13 +45,15 @@ public class AlertBlockedConsumer {
             ProcessedDecisionEventRepository processedEventRepository,
             AuditService auditService,
             TransactionTemplate transactionTemplate,
-            Clock clock) {
+            Clock clock,
+            MeterRegistry meterRegistry) {
         this.objectMapper = objectMapper;
         this.accountRepository = accountRepository;
         this.processedEventRepository = processedEventRepository;
         this.auditService = auditService;
         this.transactionTemplate = transactionTemplate;
         this.clock = clock;
+        this.meterRegistry = meterRegistry;
     }
 
     @KafkaListener(
@@ -77,6 +81,7 @@ public class AlertBlockedConsumer {
             if (!firstTime) {
                 log.info("Duplicate AlertBlocked event {} for account {} ignored",
                         decision.eventId(), decision.accountId());
+                meterRegistry.counter("ledgercore.decisions.consumed.total", "event_type", decision.eventType(), "outcome", "duplicate").increment();
                 return;
             }
 
@@ -84,11 +89,14 @@ public class AlertBlockedConsumer {
             if (account.getKind() != AccountKind.CUSTOMER || account.getStatus() != AccountStatus.ACTIVE) {
                 log.info("AlertBlocked event {} is a no-op for account {} (kind={}, status={})",
                         decision.eventId(), account.getId(), account.getKind(), account.getStatus());
+                meterRegistry.counter("ledgercore.decisions.consumed.total", "event_type", decision.eventType(), "outcome", "noop").increment();
                 return;
             }
 
             account.freeze();
             accountRepository.save(account);
+            meterRegistry.counter("ledgercore.decisions.consumed.total", "event_type", decision.eventType(), "outcome", "frozen").increment();
+            meterRegistry.counter("ledgercore.freezes.total", "source", "decision").increment();
 
             // 4. Record audit event in the same transaction (audit advisory lock last)
             UUID actorUserId = parseUuidOrNull(decision.decidedBy());

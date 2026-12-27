@@ -129,6 +129,14 @@ See [docs/INTEGRATION.md](docs/INTEGRATION.md) for the full manual run order wit
 .\scripts\demo-burst.ps1
 ```
 
+### 6. Observability & OpenAPI Docs (Tested Features)
+- **Actuator & Prometheus metrics:** `GET /actuator/health` is public (details hidden). `GET /actuator/prometheus` and `GET /actuator/metrics` require `ROLE_ADMIN` (unauthenticated requests return `401`; non-admin requests return `403`). Domain counters exposed include `ledgercore_transfers_total`, `ledgercore_freezes_total`, `ledgercore_decisions_consumed_total`, `ledgercore_outbox_published_total`, and `ledgercore_outbox_quarantined_total`.
+- **OpenAPI / Swagger UI:** Disabled by default (`springdoc.api-docs.enabled=false`, `springdoc.swagger-ui.enabled=false`, returning `404` when authenticated and `401` when unauthenticated). To enable locally, run with:
+  ```powershell
+  .\mvnw.cmd spring-boot:run "-Dspring-boot.run.arguments=--springdoc.api-docs.enabled=true --springdoc.swagger-ui.enabled=true"
+  ```
+  When enabled, `/v3/api-docs` and `/swagger-ui/index.html` remain behind authentication.
+
 ---
 
 ## Running Tests
@@ -186,3 +194,4 @@ $env:JAVA_TOOL_OPTIONS = ""
 - [Integration Guide (LedgerCore & SentinelPay)](docs/INTEGRATION.md)
 - [Audit Forensics Walkthrough](docs/FORENSICS.md)
 - [Performance Notes](docs/PERFORMANCE.md)
+- [MIT License](LICENSE)

@@ -7,6 +7,8 @@ import com.ledgercore.account.AccountStatus;
 import com.ledgercore.ledger.EntryDirection;
 import com.ledgercore.ledger.LedgerEntry;
 import com.ledgercore.ledger.LedgerEntryRepository;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.persistence.EntityManager;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -49,6 +51,7 @@ public class TransferService {
     private final String                 lockTimeout;
     private final com.ledgercore.outbox.OutboxEventRepository outboxEventRepository;
     private final com.ledgercore.outbox.TransferEventFactory   transferEventFactory;
+    private final MeterRegistry                              meterRegistry;
 
     private enum TransferMode {
         CUSTOMER_TO_CUSTOMER,
@@ -60,7 +63,17 @@ public class TransferService {
                            LedgerEntryRepository ledgerEntryRepository,
                            com.ledgercore.outbox.OutboxEventRepository outboxEventRepository,
                            com.ledgercore.outbox.TransferEventFactory transferEventFactory) {
-        this(accountRepository, transferRepository, ledgerEntryRepository, null, "3s", outboxEventRepository, transferEventFactory);
+        this(accountRepository, transferRepository, ledgerEntryRepository, null, "3s", outboxEventRepository, transferEventFactory, new SimpleMeterRegistry());
+    }
+
+    public TransferService(AccountRepository accountRepository,
+                           TransferRepository transferRepository,
+                           LedgerEntryRepository ledgerEntryRepository,
+                           EntityManager entityManager,
+                           String lockTimeout,
+                           com.ledgercore.outbox.OutboxEventRepository outboxEventRepository,
+                           com.ledgercore.outbox.TransferEventFactory transferEventFactory) {
+        this(accountRepository, transferRepository, ledgerEntryRepository, entityManager, lockTimeout, outboxEventRepository, transferEventFactory, new SimpleMeterRegistry());
     }
 
     @Autowired
@@ -70,7 +83,8 @@ public class TransferService {
                            EntityManager entityManager,
                            @Value("${ledgercore.transfer.lock-timeout:3s}") String lockTimeout,
                            com.ledgercore.outbox.OutboxEventRepository outboxEventRepository,
-                           com.ledgercore.outbox.TransferEventFactory transferEventFactory) {
+                           com.ledgercore.outbox.TransferEventFactory transferEventFactory,
+                           MeterRegistry meterRegistry) {
         this.accountRepository     = accountRepository;
         this.transferRepository    = transferRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
@@ -78,6 +92,7 @@ public class TransferService {
         this.lockTimeout           = (lockTimeout != null && !lockTimeout.isBlank()) ? lockTimeout : "3s";
         this.outboxEventRepository = Objects.requireNonNull(outboxEventRepository, "outboxEventRepository must not be null");
         this.transferEventFactory  = Objects.requireNonNull(transferEventFactory, "transferEventFactory must not be null");
+        this.meterRegistry         = Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
     }
 
     // =========================================================================
@@ -180,9 +195,11 @@ public class TransferService {
                             "Transfer row vanished immediately after insert: " + transferId));
 
             // ── Step 6: Business rules ────────────────────────────────────────────
+            String kind = (mode == TransferMode.FUNDING || from.getKind() == AccountKind.SYSTEM) ? "DEPOSIT" : "TRANSFER";
             String failureReason = checkBusinessRules(from, to, command, mode);
             if (failureReason != null) {
                 transfer.markFailed(failureReason);
+                meterRegistry.counter("ledgercore.transfers.total", "status", "failed", "kind", kind).increment();
                 return new TransferResult(transfer.getId(), TransferStatus.FAILED,
                         failureReason, false);
             }
@@ -204,7 +221,6 @@ public class TransferService {
             transfer.markCompleted();
 
             // ── Step 8: Transactional outbox event creation ──────────────────────
-            String kind = (mode == TransferMode.FUNDING || from.getKind() == AccountKind.SYSTEM) ? "DEPOSIT" : "TRANSFER";
             com.ledgercore.outbox.OutboxEvent outboxEvent = transferEventFactory.createTransferCompletedEvent(
                     transfer.getId(),
                     kind,
@@ -215,6 +231,7 @@ public class TransferService {
                     now
             );
             outboxEventRepository.save(outboxEvent);
+            meterRegistry.counter("ledgercore.transfers.total", "status", "completed", "kind", kind).increment();
 
             return new TransferResult(transfer.getId(), TransferStatus.COMPLETED, null, false);
         } catch (Exception e) {

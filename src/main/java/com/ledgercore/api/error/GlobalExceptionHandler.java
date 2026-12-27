@@ -172,6 +172,12 @@ public class GlobalExceptionHandler {
         return toResponse(problem);
     }
 
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<ProblemDetail> handleNoResourceFound(org.springframework.web.servlet.resource.NoResourceFoundException ex, HttpServletRequest request) {
+        ProblemDetail problem = createProblemDetail(HttpStatus.NOT_FOUND, "Not Found", "Resource not found", request);
+        return toResponse(problem);
+    }
+
     @ExceptionHandler(PayloadTooLargeException.class)
     public ResponseEntity<ProblemDetail> handlePayloadTooLarge(PayloadTooLargeException ex, HttpServletRequest request) {
         ProblemDetail problem = createProblemDetail(HttpStatus.PAYLOAD_TOO_LARGE, "Payload Too Large", ex.getMessage(), request);

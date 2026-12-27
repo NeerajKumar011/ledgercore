@@ -1,8 +1,8 @@
 # LedgerCore Agent Report
 
 ## Current status
-Phase 6B (Portfolio README & Phase Log) COMPLETED (docs only; no code or CI workflow changes).
-Previous test verification (Phase 6A-FIX): 217/217 tests passing across default, reversealphabetical, and random orders (0 failures, 0 errors, 0 skipped; clean JVM exit). V1-V11 untouched.
+Phase 6C (OpenAPI docs, Actuator/Prometheus metrics, and MIT LICENSE) COMPLETED & VERIFIED.
+All 220 tests passing (`0` failures, `0` errors, `0` skipped; `03:55 min`). V1-V11 and contract files untouched.
 
 ## Open issues
 - Local `.env` must be updated by the user to remove `JWT_SECRET` and set `JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem` and `JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem` after running `java scripts/GenerateJwtKeys.java`.
@@ -278,3 +278,20 @@ Previous test verification (Phase 6A-FIX): 217/217 tests passing across default,
 - **Changes:**
   - `README.md`: Rewritten for a recruiter audience with CI badge, overview, LedgerCore <-> SentinelPay connection, Mermaid sequence diagram, tech stack, key design decisions, exact Windows run steps, test instructions, `docs/images/` screenshots checklist, known limitations, and links to both repositories (`NeerajKumar011/ledgercore` and `NeerajKumar011/SentinelPay`).
   - `docs/phases/6B_LOG.md`: Added phase log recording modified files, verified claims, unverified items, and manual screenshot/commit steps.
+
+---
+
+### Entry 29: Phase 6C — OpenAPI, Prometheus Metrics & MIT License
+- **Date & Time:** 2026-12-27 11:13:00+05:30
+- **Phase:** Phase 6C
+- **Status:** Complete (`220/220` tests passing)
+- **Changes:**
+  - `pom.xml`: Added `io.micrometer:micrometer-registry-prometheus` and `org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.1`.
+  - `OpenApiConfig.java`, `application.properties`: Added OpenAPI 3 config, disabled by default (`springdoc.api-docs.enabled=false`, `springdoc.swagger-ui.enabled=false`).
+  - `SecurityConfig.java`, `GlobalExceptionHandler.java`: Exposed `health,prometheus,metrics` with `/actuator/**` restricted to `ROLE_ADMIN` (`/actuator/health` remains public), and mapped `NoResourceFoundException` to `404`.
+  - `TransferService.java`, `AlertBlockedConsumer.java`, `OutboxRelay.java`: Added Micrometer counters (`ledgercore.transfers.total`, `ledgercore.decisions.consumed.total`, `ledgercore.freezes.total`, `ledgercore.outbox.published.total`, `ledgercore.outbox.quarantined.total`).
+  - `LICENSE`: Added MIT License under `Neeraj Kumar`.
+  - `ObservabilityIntegrationTest.java`, `OpenApiEnabledIntegrationTest.java`: Added 3 integration tests covering Actuator RBAC, Prometheus counters, and OpenAPI disabled/enabled states.
+  - `README.md`, `docs/phases/6C_LOG.md`: Documented tested features and recorded verification output.
+- **Verification (`.\mvnw.cmd test "-DADMIN_EMAIL=" "-DADMIN_PASSWORD="`, `$env:JAVA_TOOL_OPTIONS = ""`):**
+  - `Tests run: 220, Failures: 0, Errors: 0, Skipped: 0`, `BUILD SUCCESS`, `Total time: 03:55 min`.
