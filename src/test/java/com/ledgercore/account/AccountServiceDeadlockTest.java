@@ -73,7 +73,8 @@ public class AccountServiceDeadlockTest {
 
         // Pre-create 30 accounts for deposit
         List<UUID> existingAccounts = new ArrayList<>();
-        User testUser = userRepository.findAll().stream().findFirst().orElseThrow();
+        User testUser = userRepository.saveAndFlush(User.createCustomer(
+                "deadlock-test-" + run + "-" + UUID.randomUUID() + "@example.com", "hash"));
         for (int i = 0; i < count; i++) {
             Account acc = accountService.openAccount(
                     "PRE-DEP-" + run + "-" + i + "-" + UUID.randomUUID().toString().substring(0, 8),

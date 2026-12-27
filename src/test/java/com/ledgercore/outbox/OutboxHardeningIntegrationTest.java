@@ -204,10 +204,7 @@ public class OutboxHardeningIntegrationTest {
         assertThat(userRes.statusCode()).isEqualTo(403);
 
         // 3. Authenticated as ADMIN -> 200 with accurate structure
-        User adminUser = userRepository.findAll().stream()
-                .filter(u -> u.getRole() == Role.ADMIN)
-                .findFirst()
-                .orElseGet(() -> authTestHelper.createAdmin("testadmin").user());
+        User adminUser = authTestHelper.createAdmin("outbox-status-admin").user();
         String adminToken = authTestHelper.generateToken(adminUser.getId(), Role.ADMIN);
         HttpRequest adminReq = HttpRequest.newBuilder()
                 .uri(URI.create("http://localhost:" + port + "/api/v1/admin/outbox/status"))
