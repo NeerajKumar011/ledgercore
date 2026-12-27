@@ -1,8 +1,8 @@
 # LedgerCore Agent Report
 
 ## Current status
-Phase 6A-FIX (DynamicPropertyRegistrar, Context Cache Bound, Clean Shutdown & Order-Independent Tests) COMPLETED & VERIFIED.
-All 217 tests passing across default, reversealphabetical, and random orders (0 failures, 0 errors, 0 skipped; clean JVM exit). V1-V11 untouched.
+Phase 6B (Portfolio README & Phase Log) COMPLETED (docs only; no code or CI workflow changes).
+Previous test verification (Phase 6A-FIX): 217/217 tests passing across default, reversealphabetical, and random orders (0 failures, 0 errors, 0 skipped; clean JVM exit). V1-V11 untouched.
 
 ## Open issues
 - Local `.env` must be updated by the user to remove `JWT_SECRET` and set `JWT_PRIVATE_KEY_PATH=keys/jwt-private.pem` and `JWT_PUBLIC_KEY_PATH=keys/jwt-public.pem` after running `java scripts/GenerateJwtKeys.java`.
@@ -268,3 +268,13 @@ All 217 tests passing across default, reversealphabetical, and random orders (0 
   - Default: `Tests run: 217, Failures: 0, Errors: 0, Skipped: 0` (`03:28 min`)
   - Reverse alphabetical: `Tests run: 217, Failures: 0, Errors: 0, Skipped: 0` (`03:23 min`)
   - Random (seed `1064137209731800`): `Tests run: 217, Failures: 0, Errors: 0, Skipped: 0` (`03:17 min`)
+
+---
+
+### Entry 28: Phase 6B — Portfolio README
+- **Date & Time:** 2026-12-27 09:40:00+05:30
+- **Phase:** Phase 6B
+- **Status:** Complete (docs only; no code or workflow changes)
+- **Changes:**
+  - `README.md`: Rewritten for a recruiter audience with CI badge, overview, LedgerCore <-> SentinelPay connection, Mermaid sequence diagram, tech stack, key design decisions, exact Windows run steps, test instructions, `docs/images/` screenshots checklist, known limitations, and links to both repositories (`NeerajKumar011/ledgercore` and `NeerajKumar011/SentinelPay`).
+  - `docs/phases/6B_LOG.md`: Added phase log recording modified files, verified claims, unverified items, and manual screenshot/commit steps.
