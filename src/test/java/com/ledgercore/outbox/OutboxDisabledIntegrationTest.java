@@ -43,7 +43,8 @@ public class OutboxDisabledIntegrationTest {
     @Test
     @DisplayName("Task 5: ledgercore.outbox.enabled=false disables only the relay, never the outbox write")
     public void testOutboxDisabledStillWritesOutboxRow() {
-        User user = userRepository.findAll().stream().findFirst().orElseThrow();
+        User user = userRepository.saveAndFlush(User.createCustomer(
+                "outbox-disabled-" + UUID.randomUUID() + "@example.com", "hash"));
 
         Account accFrom = accountService.openAccount(
                 "DIS-SRC-" + UUID.randomUUID().toString().substring(0, 8),
