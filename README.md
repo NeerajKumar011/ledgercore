@@ -38,7 +38,7 @@ sequenceDiagram
     LC->>K: OutboxRelay publishes TransferCompleted v1 -> ledgercore.transfers.v1
     K->>SP: Consume TransferCompleted v1
     SP->>SP: Evaluate fraud rules (velocity, high-value) -> store alert in MongoDB
-    Analyst->>SP: Dashboard polls alerts; Analyst clicks BLOCK
+        Analyst->>SP: Dashboard polls alerts, then Analyst clicks BLOCK
     SP->>K: Publish AlertBlocked v1 -> sentinelpay.decisions.v1
     K->>LC: AlertBlockedConsumer consumes decision (group: ledgercore-freeze)
     LC->>LC: Insert processed_decision_events, freeze CUSTOMER/ACTIVE account, audit ACCOUNT_FROZEN
